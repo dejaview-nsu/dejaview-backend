@@ -68,6 +68,27 @@ std::string readUrl(const char *name, std::string_view url)
 
 std::string readAppUrl() { return readUrl("APP_URL", env("APP_URL").value_or("")); }
 
+std::string readMediaBaseUrl()
+{
+    const auto url = env("MEDIA_BASE_URL").value_or("");
+    if (url.empty())
+    {
+        return "https://image.tmdb.org/t/p";
+    }
+
+    auto baseUrl = readUrl("MEDIA_BASE_URL", url);
+    const auto hostAndPath = url.substr(url.find("://") + 3);
+    const auto authority = hostAndPath.substr(0, hostAndPath.find('/'));
+    if (authority.empty() || authority.starts_with(':') || authority.contains('@') ||
+        url.find_first_of("?#\\ \t\r\n\f\v") != std::string_view::npos)
+    {
+        throw std::runtime_error(
+            "MEDIA_BASE_URL: ожидается HTTP(S)-адрес с хостом, без учётных данных, пробелов, "
+            "строки запроса и фрагмента");
+    }
+    return baseUrl;
+}
+
 SmtpConfig readSmtp()
 {
     const std::string_view url = env("SMTP_URL").value_or("");
@@ -155,5 +176,6 @@ Config loadConfig()
         .vk = {.clientId = std::string(env("OIDC_VK_CLIENT_ID").value_or(""))},
         .ml = readMl(),
         .tmdbAccessToken = std::string(env("TMDB_ACCESS_TOKEN").value_or("")),
+        .mediaBaseUrl = readMediaBaseUrl(),
     };
 }
