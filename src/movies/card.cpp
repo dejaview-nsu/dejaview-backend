@@ -10,9 +10,6 @@ using namespace drogon;
 
 namespace
 {
-// Фото актёра на CDN TMDB: к адресу дописывается profile_path (контракт, MovieActor)
-constexpr std::string_view kPhotoBaseUrl = "https://image.tmdb.org/t/p/w185";
-
 HttpResponsePtr movieUnavailable()
 {
     return errorResponse(k503ServiceUnavailable, "MOVIE_UNAVAILABLE",
@@ -29,7 +26,8 @@ HttpResponsePtr cardResponse(const std::string &card)
 // Карточка MovieCard из movies JSON-текстом или nullopt, если фильма в кеше нет.
 // Карточку собирает PostgreSQL: NULL становится null, жанры, страны и группа уходят как есть -
 // их формат в movies совпадает с контрактом. У актёров profile_path становится photo_url
-Task<std::optional<std::string>> selectCard(orm::DbClientPtr db, std::int64_t movieId)
+Task<std::optional<std::string>> selectCard(orm::DbClientPtr db, std::int64_t movieId,
+                                            MovieImageUrls images)
 {
     const auto found = co_await db->execSqlCoro(
         "SELECT json_build_object('movie_id', movie_id, 'title', title, "
@@ -45,7 +43,7 @@ Task<std::optional<std::string>> selectCard(orm::DbClientPtr db, std::int64_t mo
         "CROSS JOIN LATERAL (SELECT round(avg(score), 1) AS average_rating, "
         "count(*) AS ratings_count FROM ratings WHERE movie_id = m.movie_id) stats "
         "WHERE m.movie_id = $1",
-        movieId, std::string(kPosterBaseUrl), std::string(kPhotoBaseUrl));
+        movieId, images.posterBaseUrl, images.photoBaseUrl);
     if (found.empty())
     {
         co_return std::nullopt;
@@ -95,14 +93,14 @@ std::optional<std::int64_t> parseMovieId(std::string_view text)
 }
 
 Task<HttpResponsePtr> movieCardHandler(orm::DbClientPtr db, std::shared_ptr<TmdbService> tmdb,
-                                       std::string movieId)
+                                       std::string movieId, MovieImageUrls images)
 {
     const auto id = parseMovieId(movieId);
     if (!id)
     {
         co_return movieNotFound();
     }
-    if (const auto card = co_await selectCard(db, *id))
+    if (const auto card = co_await selectCard(db, *id, images))
     {
         co_return cardResponse(*card);
     }
@@ -113,5 +111,5 @@ Task<HttpResponsePtr> movieCardHandler(orm::DbClientPtr db, std::shared_ptr<Tmdb
         co_return movie.error() == TmdbFailure::NotFound ? movieNotFound() : movieUnavailable();
     }
     co_await saveMovie(db, *movie);
-    co_return cardResponse((co_await selectCard(db, *id)).value());
+    co_return cardResponse((co_await selectCard(db, *id, std::move(images))).value());
 }
