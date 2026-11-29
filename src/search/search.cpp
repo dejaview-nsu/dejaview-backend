@@ -3,7 +3,6 @@
 #include "auth/http_common.hpp"
 #include "auth/session.hpp"
 #include "error_response.hpp"
-#include "movies/card.hpp"
 #include "search/query.hpp"
 
 #include <drogon/MultiPart.h>
@@ -42,7 +41,7 @@ std::size_t maxResults(MediaKind kind)
 // Карточки фильмов из movies одним запросом в порядке ids; фильмы, которых нет в базе,
 // отбрасываются (контракт)
 Task<Json::Value> movieCards(orm::DbClientPtr db, std::vector<std::int64_t> ids,
-                             std::string requestId)
+                             std::string requestId, std::string posterBaseUrl)
 {
     std::string idArray = "{";
     for (const std::int64_t id : ids)
@@ -71,7 +70,7 @@ Task<Json::Value> movieCards(orm::DbClientPtr db, std::vector<std::int64_t> ids,
         card["poster_url"] =
             row["poster_path"].isNull()
                 ? Json::Value()
-                : Json::Value(std::string(kPosterBaseUrl) + row["poster_path"].as<std::string>());
+                : Json::Value(posterBaseUrl + row["poster_path"].as<std::string>());
         card["overview"] = row["overview"].isNull()
                                ? Json::Value()
                                : Json::Value(row["overview"].as<std::string>());
@@ -82,20 +81,23 @@ Task<Json::Value> movieCards(orm::DbClientPtr db, std::vector<std::int64_t> ids,
 
 // Ответ 200 по id от ML: не больше maxResults(kind), пусто - results: []
 Task<HttpResponsePtr> cardsResponse(orm::DbClientPtr db, MediaKind kind,
-                                    std::vector<std::int64_t> ids, std::string requestId)
+                                    std::vector<std::int64_t> ids, std::string requestId,
+                                    std::string posterBaseUrl)
 {
     ids.resize(std::min(ids.size(), maxResults(kind)));
     if (ids.empty())
     {
         co_return resultsResponse(Json::Value(Json::arrayValue));
     }
-    co_return resultsResponse(co_await movieCards(db, std::move(ids), requestId));
+    co_return resultsResponse(
+        co_await movieCards(db, std::move(ids), requestId, std::move(posterBaseUrl)));
 }
 
 }  // namespace
 
 Task<HttpResponsePtr> mediaSearchHandler(orm::DbClientPtr db, std::shared_ptr<MlService> ml,
-                                         MediaKind kind, HttpRequestPtr req)
+                                         MediaKind kind, HttpRequestPtr req,
+                                         std::string posterBaseUrl)
 {
     const auto user = co_await requireSession(db, req);
     if (!user)
@@ -126,11 +128,11 @@ Task<HttpResponsePtr> mediaSearchHandler(orm::DbClientPtr db, std::shared_ptr<Ml
     {
         co_return searchErrorResponse(kind, ids.error());
     }
-    co_return co_await cardsResponse(db, kind, *ids, requestId);
+    co_return co_await cardsResponse(db, kind, *ids, requestId, std::move(posterBaseUrl));
 }
 
 Task<HttpResponsePtr> textSearchHandler(orm::DbClientPtr db, std::shared_ptr<MlService> ml,
-                                        HttpRequestPtr req)
+                                        HttpRequestPtr req, std::string posterBaseUrl)
 {
     // Нет тела, не JSON-объект или нет строки query - запрос не получен
     const Json::Value *json = jsonBody(req);
@@ -152,5 +154,6 @@ Task<HttpResponsePtr> textSearchHandler(orm::DbClientPtr db, std::shared_ptr<MlS
         co_return searchErrorResponse(MediaKind::Text,
                                       resolveInvalidQuery(ids.error(), query->length));
     }
-    co_return co_await cardsResponse(db, MediaKind::Text, *ids, requestId);
+    co_return co_await cardsResponse(db, MediaKind::Text, *ids, requestId,
+                                     std::move(posterBaseUrl));
 }
