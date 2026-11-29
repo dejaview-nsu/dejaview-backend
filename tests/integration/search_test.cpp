@@ -96,10 +96,12 @@ class SearchTest : public DbTest
         return {{"dv_session", session.token}};
     }
 
+    std::string posterBaseUrl = "https://image.tmdb.org/t/p/w500";
+
     HttpResponsePtr search(MediaKind kind, const HttpRequestPtr &req,
                            const std::shared_ptr<MlService> &ml)
     {
-        return run(mediaSearchHandler(db, ml, kind, req));
+        return run(mediaSearchHandler(db, ml, kind, req, posterBaseUrl));
     }
 
     HttpResponsePtr searchImage(const std::vector<Part> &parts)
@@ -311,6 +313,18 @@ TEST_F(SearchTest, ReturnsCardOfFoundMovie)
     EXPECT_EQ(card["overview"].asString(), "Хакер узнаёт правду");
 }
 
+TEST_F(SearchTest, UsesMediaMirrorForPoster)
+{
+    posterBaseUrl = "https://dev.example.org/media/w500";
+    insertFullMovie(603);
+    fakeReply(kImagePath, k200OK, kFoundBody);
+    const auto response = searchImage({file("a.png", kPng)});
+
+    ASSERT_EQ(response->statusCode(), k200OK);
+    EXPECT_EQ(body(response)["results"][0]["poster_url"].asString(),
+              "https://dev.example.org/media/w500/p.jpg");
+}
+
 TEST_F(SearchTest, ReturnsNullsForMissingOptionalFields)
 {
     insertMovie(603);
@@ -463,7 +477,7 @@ class TextSearchTest : public SearchTest
   protected:
     HttpResponsePtr searchText(const HttpRequestPtr &req, const std::shared_ptr<MlService> &ml)
     {
-        return run(textSearchHandler(db, ml, req));
+        return run(textSearchHandler(db, ml, req, posterBaseUrl));
     }
 
     HttpResponsePtr searchText(const std::string &query,
@@ -516,6 +530,18 @@ TEST_F(TextSearchTest, ReturnsCardsInMlOrderForGuest)
     EXPECT_EQ(card["poster_url"].asString(), "https://image.tmdb.org/t/p/w500/p.jpg");
     EXPECT_EQ(card["overview"].asString(), "Хакер узнаёт правду");
     EXPECT_FALSE(card.isMember("score"));
+}
+
+TEST_F(TextSearchTest, UsesMediaMirrorForPoster)
+{
+    posterBaseUrl = "https://dev.example.org/media/w500";
+    insertFullMovie(603);
+    fakeReply(kTextPath, k200OK, kFoundBody);
+    const auto response = searchText("абв где");
+
+    ASSERT_EQ(response->statusCode(), k200OK);
+    EXPECT_EQ(body(response)["results"][0]["poster_url"].asString(),
+              "https://dev.example.org/media/w500/p.jpg");
 }
 
 TEST_F(TextSearchTest, BogusSessionCookieDoesNotBlockGuest)
