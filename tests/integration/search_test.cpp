@@ -341,6 +341,19 @@ TEST_F(SearchTest, ReturnsNullsForMissingOptionalFields)
     }
 }
 
+TEST_F(SearchTest, OmitsPosterOutsideTheFlatImageCatalog)
+{
+    insertFullMovie(603);
+    db->execSqlSync("UPDATE movies SET poster_path = '/archive/poster.jpg' WHERE movie_id = 603");
+    fakeReply(kImagePath, k200OK, kFoundBody);
+    const auto response = searchImage({file("a.png", kPng)});
+
+    ASSERT_EQ(response->statusCode(), k200OK);
+    const auto json = body(response);
+    ASSERT_EQ(json["results"].size(), 1U);
+    EXPECT_TRUE(json["results"][0]["poster_url"].isNull());
+}
+
 TEST_F(SearchTest, ReturnsEmptyResultsWhenMlFindsNothing)
 {
     fakeReply(kImagePath, k200OK, R"({"movie_ids":[]})");
