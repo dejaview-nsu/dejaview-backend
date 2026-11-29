@@ -1,5 +1,6 @@
 #pragma once
 
+#include "movies/media.hpp"
 #include "movies/tmdb_client.hpp"
 
 #include <drogon/HttpResponse.h>
@@ -14,12 +15,6 @@
 
 // Карточка фильма (#17630, тег Movies в api/openapi.yaml). Источник - таблица movies, кеш TMDB
 // (#17393 п. 2, contracts/db-schema.md); фильма там нет - TMDB, и фильм сохраняется (#18843).
-
-struct MovieImageUrls
-{
-    std::string posterBaseUrl;
-    std::string photoBaseUrl;
-};
 
 // movie_id из пути: целое положительное число, иначе nullopt.
 std::optional<std::int64_t> parseMovieId(std::string_view text);

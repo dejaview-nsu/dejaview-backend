@@ -32,18 +32,21 @@ Task<std::optional<std::string>> selectCard(orm::DbClientPtr db, std::int64_t mo
     const auto found = co_await db->execSqlCoro(
         "SELECT json_build_object('movie_id', movie_id, 'title', title, "
         "'original_title', original_title, 'year', EXTRACT(YEAR FROM release_date)::int, "
-        "'age_rating', age_rating, 'poster_url', $2 || poster_path, 'runtime_min', runtime_min, "
+        "'age_rating', age_rating, 'poster_url', "
+        "CASE WHEN poster_path COLLATE \"C\" ~* $4 THEN $2 || poster_path END, "
+        "'runtime_min', runtime_min, "
         "'overview', overview, 'genres', genres, 'countries', countries, 'crew', crew, "
         "'actors', (SELECT coalesce(json_agg(json_build_object('person_id', a -> 'person_id', "
         "'name', a -> 'name', 'character', a -> 'character', "
-        "'photo_url', $3 || (a ->> 'profile_path')) ORDER BY n), '[]') "
+        "'photo_url', CASE WHEN (a ->> 'profile_path') COLLATE \"C\" ~* $4 "
+        "THEN $3 || (a ->> 'profile_path') END) ORDER BY n), '[]') "
         "FROM jsonb_array_elements(actors) WITH ORDINALITY AS list(a, n)), "
         "'average_rating', stats.average_rating, 'ratings_count', stats.ratings_count)::text "
         "AS card FROM movies m "
         "CROSS JOIN LATERAL (SELECT round(avg(score), 1) AS average_rating, "
         "count(*) AS ratings_count FROM ratings WHERE movie_id = m.movie_id) stats "
         "WHERE m.movie_id = $1",
-        movieId, images.posterBaseUrl, images.photoBaseUrl);
+        movieId, images.posterBaseUrl, images.photoBaseUrl, std::string(kMovieImagePathPattern));
     if (found.empty())
     {
         co_return std::nullopt;
