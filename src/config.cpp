@@ -1,9 +1,12 @@
 #include "config.hpp"
 
+#include <curl/curl.h>
+
 #include <charconv>
 #include <cstdlib>
 #include <format>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
@@ -79,11 +82,14 @@ std::string readMediaBaseUrl()
     auto baseUrl = readUrl("MEDIA_BASE_URL", url);
     const auto hostAndPath = url.substr(url.find("://") + 3);
     const auto authority = hostAndPath.substr(0, hostAndPath.find('/'));
-    if (authority.empty() || authority.starts_with(':') || authority.contains('@') ||
-        url.find_first_of("?#\\ \t\r\n\f\v") != std::string_view::npos)
+    const std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> parsed(curl_url(), curl_url_cleanup);
+    if (authority.empty() || authority.starts_with(':') ||
+        url.find_first_of("?#\\ \t\r\n\f\v") != std::string_view::npos || !parsed ||
+        curl_url_set(parsed.get(), CURLUPART_URL, baseUrl.c_str(), CURLU_DISALLOW_USER) !=
+            CURLUE_OK)
     {
         throw std::runtime_error(
-            "MEDIA_BASE_URL: ожидается HTTP(S)-адрес с хостом, без учётных данных, пробелов, "
+            "MEDIA_BASE_URL: ожидается корректный HTTP(S)-адрес без учётных данных, пробелов, "
             "строки запроса и фрагмента");
     }
     return baseUrl;

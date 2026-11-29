@@ -63,12 +63,19 @@ TEST_F(LoadConfigTest, ReadsMediaBaseUrlWithoutTrailingSlash)
     EXPECT_EQ(loadConfig().mediaBaseUrl, "https://dev.example.org/media");
 }
 
+TEST_F(LoadConfigTest, ReadsMediaBaseUrlWithExplicitPort)
+{
+    setenv("MEDIA_BASE_URL", "https://dev.example.org:8443/media", 1);
+    EXPECT_EQ(loadConfig().mediaBaseUrl, "https://dev.example.org:8443/media");
+}
+
 TEST_F(LoadConfigTest, RejectsInvalidMediaBaseUrls)
 {
     for (const char *url :
          {"/media", "https://", "https:///media", "https://dev.example.org/a b",
           "https://user:secret@dev.example.org/media", "https://dev.example.org/media?key=value",
-          "https://dev.example.org/media#poster"})
+          "https://dev.example.org/media#poster", "https://dev.example.org:abc/media",
+          "https://dev.example.org:65536/media"})
     {
         SCOPED_TRACE(url);
         setenv("MEDIA_BASE_URL", url, 1);
