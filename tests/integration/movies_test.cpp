@@ -164,6 +164,21 @@ TEST_F(MovieCardTest, EmptyFieldsAreNullAndEmptyLists)
     })"));
 }
 
+TEST_F(MovieCardTest, OmitsImagePathsOutsideTheFlatImageCatalog)
+{
+    db->execSqlSync(
+        "INSERT INTO movies (movie_id, title, original_title, poster_path, actors) "
+        "VALUES (603, 'Матрица', 'The Matrix', '/archive/poster.jpg', $1::jsonb)",
+        R"([{"person_id": 1, "name": "Актёр", "profile_path": "/portrait.svg"}])");
+
+    const auto response = card("603");
+    ASSERT_EQ(response->statusCode(), k200OK);
+    const auto json = body(response);
+    EXPECT_TRUE(json["poster_url"].isNull());
+    ASSERT_EQ(json["actors"].size(), 1U);
+    EXPECT_TRUE(json["actors"][0]["photo_url"].isNull());
+}
+
 TEST_F(MovieCardTest, PublicAverageIncludesPreservedRatingsAndRoundsToOneDecimal)
 {
     const auto ivan = createUser("ivan", "ivan@example.com");
