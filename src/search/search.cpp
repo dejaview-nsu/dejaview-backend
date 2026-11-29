@@ -3,6 +3,7 @@
 #include "auth/http_common.hpp"
 #include "auth/session.hpp"
 #include "error_response.hpp"
+#include "movies/media.hpp"
 #include "search/query.hpp"
 
 #include <drogon/MultiPart.h>
@@ -51,10 +52,11 @@ Task<Json::Value> movieCards(orm::DbClientPtr db, std::vector<std::int64_t> ids,
     idArray += "}";
     const auto rows = co_await db->execSqlCoro(
         "SELECT m.movie_id, m.title, EXTRACT(YEAR FROM m.release_date)::int AS year, "
-        "m.poster_path, m.overview "
+        "CASE WHEN m.poster_path COLLATE \"C\" ~* $3 THEN $2 || m.poster_path END AS poster_url, "
+        "m.overview "
         "FROM unnest($1::bigint[]) WITH ORDINALITY AS found(movie_id, position) "
         "JOIN movies m ON m.movie_id = found.movie_id ORDER BY found.position",
-        idArray);
+        idArray, posterBaseUrl, std::string(kMovieImagePathPattern));
     if (rows.size() < ids.size())
     {
         LOG_WARN << "поиск: в movies нет " << ids.size() - rows.size() << " из " << ids.size()
@@ -67,10 +69,9 @@ Task<Json::Value> movieCards(orm::DbClientPtr db, std::vector<std::int64_t> ids,
         card["movie_id"] = Json::Int64(row["movie_id"].as<std::int64_t>());
         card["title"] = row["title"].as<std::string>();
         card["year"] = row["year"].isNull() ? Json::Value() : Json::Value(row["year"].as<int>());
-        card["poster_url"] =
-            row["poster_path"].isNull()
-                ? Json::Value()
-                : Json::Value(posterBaseUrl + row["poster_path"].as<std::string>());
+        card["poster_url"] = row["poster_url"].isNull()
+                                 ? Json::Value()
+                                 : Json::Value(row["poster_url"].as<std::string>());
         card["overview"] = row["overview"].isNull()
                                ? Json::Value()
                                : Json::Value(row["overview"].as<std::string>());
