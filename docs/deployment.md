@@ -18,9 +18,6 @@
 - [ ] `OIDC_YANDEX_*`, `OIDC_GOOGLE_*`, `OIDC_VK_CLIENT_ID` - для каждого включённого провайдера.
 - [ ] `TMDB_ACCESS_TOKEN` - без него карточка фильма не из каталога отвечает 503 (в логе при старте
       `WARN TMDB_ACCESS_TOKEN не задан`).
-- [ ] На стенде с зеркалом задать `MEDIA_BASE_URL=https://<домен>/media` в окружении бэкенда
-      и настроить nginx на раздачу `/media/w500/` и `/media/w185/`. При пустом значении бэкенд
-      формирует прямые ссылки на CDN TMDB.
 - [ ] Секреты - только в секретах сервера: не в git, не в образе, не во frontend.
 
 `dejaview-infra/compose.yaml` пока не передаёт backend `APP_URL`, `SMTP_URL` и `SMTP_FROM`: без них
