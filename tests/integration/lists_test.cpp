@@ -335,6 +335,19 @@ TEST_F(ListsTest, UsesMediaMirrorInListsAndRatings)
     }
 }
 
+TEST_F(ListsTest, OmitsPosterOutsideTheFlatImageCatalog)
+{
+    db->execSqlSync(
+        "UPDATE movies SET poster_path = '/archive/poster.jpg' WHERE movie_id = 157336");
+    inList(ivan, "watched", 157336, 5);
+
+    const auto response = list("watched");
+    ASSERT_EQ(response->statusCode(), k200OK);
+    const auto json = body(response);
+    ASSERT_EQ(json["movies"].size(), 1U);
+    EXPECT_TRUE(json["movies"][0]["poster_url"].isNull());
+}
+
 TEST_F(ListsTest, PagesOf24)
 {
     db->execSqlSync(
