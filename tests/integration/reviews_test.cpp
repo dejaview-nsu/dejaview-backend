@@ -518,6 +518,8 @@ TEST_F(ReviewWritesTest, OwnReviewDoesNotCountTowardsHasMore)
 class MyReviewsTest : public ReviewWritesTest
 {
   protected:
+    std::string posterBaseUrl = "https://image.tmdb.org/t/p/w500";
+
     HttpResponsePtr myReviews(const std::string &sort = "", const std::string &q = "",
                               const std::string &page = "", const Cookies &cookies = kAuthor)
     {
@@ -525,7 +527,7 @@ class MyReviewsTest : public ReviewWritesTest
         req->setParameter("sort", sort);
         req->setParameter("q", q);
         req->setParameter("page", page);
-        return run(myReviewsHandler(db, req));
+        return run(myReviewsHandler(db, req, posterBaseUrl));
     }
 
     static std::vector<std::int64_t> movieIds(const HttpResponsePtr &response)
@@ -576,6 +578,33 @@ TEST_F(MyReviewsTest, OnlyOwnReviewsWithMovieAndReviewFields)
               "https://image.tmdb.org/t/p/w500/interstellar.jpg");
     EXPECT_DOUBLE_EQ(item["movie"]["average_rating"].asDouble(), 8.5);
     EXPECT_EQ(item["movie"]["user_rating"].asInt(), 9);
+}
+
+TEST_F(MyReviewsTest, UsesMediaMirrorForPoster)
+{
+    posterBaseUrl = "https://dev.example.org/media/w500";
+    db->execSqlSync("UPDATE movies SET poster_path = '/interstellar.jpg' WHERE movie_id = 157336");
+    ASSERT_EQ(post(reviewInput())->statusCode(), k201Created);
+
+    const auto response = myReviews();
+    ASSERT_EQ(response->statusCode(), k200OK);
+    const auto json = body(response);
+    ASSERT_EQ(json["items"].size(), 1U);
+    EXPECT_EQ(json["items"][0]["movie"]["poster_url"].asString(),
+              "https://dev.example.org/media/w500/interstellar.jpg");
+}
+
+TEST_F(MyReviewsTest, OmitsPosterOutsideTheFlatImageCatalog)
+{
+    db->execSqlSync(
+        "UPDATE movies SET poster_path = '/archive/interstellar.jpg' WHERE movie_id = 157336");
+    ASSERT_EQ(post(reviewInput())->statusCode(), k201Created);
+
+    const auto response = myReviews();
+    ASSERT_EQ(response->statusCode(), k200OK);
+    const auto json = body(response);
+    ASSERT_EQ(json["items"].size(), 1U);
+    EXPECT_TRUE(json["items"][0]["movie"]["poster_url"].isNull());
 }
 
 TEST_F(MyReviewsTest, RequiresSessionAndValidParameters)

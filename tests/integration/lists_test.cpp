@@ -38,6 +38,7 @@ class ListsTest : public DbTest
     }
 
     std::int64_t ivan = 0;
+    std::string posterBaseUrl = "https://image.tmdb.org/t/p/w500";
 
     void addMovie(std::int64_t movieId, const std::string &title)
     {
@@ -86,7 +87,7 @@ class ListsTest : public DbTest
         {
             req->setParameter(name, value);
         }
-        return run(listMoviesHandler(db, req, listType));
+        return run(listMoviesHandler(db, req, listType, posterBaseUrl));
     }
 
     HttpResponsePtr ratings(const std::map<std::string, std::string> &params = {},
@@ -97,7 +98,7 @@ class ListsTest : public DbTest
         {
             req->setParameter(name, value);
         }
-        return run(listRatingsHandler(db, req));
+        return run(listRatingsHandler(db, req, posterBaseUrl));
     }
 
     // movie_id фильмов страницы по порядку
@@ -319,6 +320,34 @@ TEST_F(ListsTest, RatingsPageSearchesSortsAndCountsOnlyOwnFilms)
 }
 
 // #17030 п. 2.4.2: не более 24 фильмов на странице, total - для «Страница X из Y»
+TEST_F(ListsTest, UsesMediaMirrorInListsAndRatings)
+{
+    posterBaseUrl = "https://dev.example.org/media/w500";
+    db->execSqlSync("UPDATE movies SET poster_path = '/poster.jpg' WHERE movie_id = 157336");
+    inList(ivan, "watched", 157336, 5);
+    db->execSqlSync("INSERT INTO ratings (user_id, movie_id, score) VALUES ($1, 157336, 8)", ivan);
+
+    for (const auto &response : {list("watched"), ratings()})
+    {
+        ASSERT_EQ(response->statusCode(), k200OK);
+        EXPECT_EQ(body(response)["movies"][0]["poster_url"].asString(),
+                  "https://dev.example.org/media/w500/poster.jpg");
+    }
+}
+
+TEST_F(ListsTest, OmitsPosterOutsideTheFlatImageCatalog)
+{
+    db->execSqlSync(
+        "UPDATE movies SET poster_path = '/archive/poster.jpg' WHERE movie_id = 157336");
+    inList(ivan, "watched", 157336, 5);
+
+    const auto response = list("watched");
+    ASSERT_EQ(response->statusCode(), k200OK);
+    const auto json = body(response);
+    ASSERT_EQ(json["movies"].size(), 1U);
+    EXPECT_TRUE(json["movies"][0]["poster_url"].isNull());
+}
+
 TEST_F(ListsTest, PagesOf24)
 {
     db->execSqlSync(

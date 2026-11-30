@@ -5,6 +5,7 @@
 #include "error_response.hpp"
 #include "lists.hpp"
 #include "movies/card.hpp"
+#include "movies/media.hpp"
 
 #include <drogon/drogon.h>
 #include <unicode/utf8.h>
@@ -287,7 +288,8 @@ Task<HttpResponsePtr> movieReviewsHandler(orm::DbClientPtr db, HttpRequestPtr re
     co_return response;
 }
 
-Task<HttpResponsePtr> myReviewsHandler(orm::DbClientPtr db, HttpRequestPtr req)
+Task<HttpResponsePtr> myReviewsHandler(orm::DbClientPtr db, HttpRequestPtr req,
+                                       std::string posterBaseUrl)
 {
     const auto user = co_await requireSession(db, req);
     if (!user)
@@ -323,7 +325,9 @@ Task<HttpResponsePtr> myReviewsHandler(orm::DbClientPtr db, HttpRequestPtr req)
             "page AS (SELECT * FROM found WHERE n BETWEEN $3 AND $4), "
             "items AS (SELECT p.n, json_build_object("
             "'movie', json_build_object('movie_id', p.movie_id, 'title', p.title, "
-            "'poster_url', $5 || p.poster_path, 'average_rating', p.average_rating, "
+            "'poster_url', CASE WHEN p.poster_path COLLATE \"C\" ~* $6 THEN $5 || p.poster_path "
+            "END, "
+            "'average_rating', p.average_rating, "
             "'user_rating', own.score), 'review', review) AS item "
             "FROM page p JOIN reviews r ON r.review_id = p.review_id "
             "JOIN users u ON u.user_id = r.user_id "
@@ -332,8 +336,8 @@ Task<HttpResponsePtr> myReviewsHandler(orm::DbClientPtr db, HttpRequestPtr req)
             ") review) "
             "SELECT json_build_object('items', coalesce((SELECT json_agg(item ORDER BY n) "
             "FROM items), '[]'), 'total', (SELECT count(*) FROM found))::text AS page",
-        user->userId, query->q, first, first + kProfileReviewsPageSize - 1,
-        std::string(kPosterBaseUrl));
+        user->userId, query->q, first, first + kProfileReviewsPageSize - 1, posterBaseUrl,
+        std::string(kMovieImagePathPattern));
 
     auto response = HttpResponse::newHttpResponse(k200OK, CT_APPLICATION_JSON);
     response->setBody(rows[0]["page"].as<std::string>());

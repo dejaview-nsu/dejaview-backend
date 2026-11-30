@@ -70,6 +70,8 @@ int main()
     }
     const auto tmdb =
         std::make_shared<TmdbService>(TmdbSettings{.accessToken = config.tmdbAccessToken});
+    const MovieImageUrls images{.posterBaseUrl = config.mediaBaseUrl + "/w500",
+                                .photoBaseUrl = config.mediaBaseUrl + "/w185"};
 
     LOG_INFO << "dejaview-backend слушает порт " << config.port;
 
@@ -152,17 +154,24 @@ int main()
         .registerHandler("/api/v1/users/me/password",
                          [db, appUrl = config.appUrl](HttpRequestPtr req)
                          { return changePasswordHandler(db, appUrl, req); }, {Put})
-        .registerHandler("/api/v1/search/image", [db, ml](HttpRequestPtr req)
-                         { return mediaSearchHandler(db, ml, MediaKind::Image, req); }, {Post})
-        .registerHandler("/api/v1/search/video", [db, ml](HttpRequestPtr req)
-                         { return mediaSearchHandler(db, ml, MediaKind::Video, req); }, {Post})
-        .registerHandler("/api/v1/search/audio", [db, ml](HttpRequestPtr req)
-                         { return mediaSearchHandler(db, ml, MediaKind::Audio, req); }, {Post})
-        .registerHandler("/api/v1/search/text", [db, ml](HttpRequestPtr req)
-                         { return textSearchHandler(db, ml, req); }, {Post})
+        .registerHandler(
+            "/api/v1/search/image",
+            [db, ml, posterBaseUrl = images.posterBaseUrl](HttpRequestPtr req)
+            { return mediaSearchHandler(db, ml, MediaKind::Image, req, posterBaseUrl); }, {Post})
+        .registerHandler(
+            "/api/v1/search/video",
+            [db, ml, posterBaseUrl = images.posterBaseUrl](HttpRequestPtr req)
+            { return mediaSearchHandler(db, ml, MediaKind::Video, req, posterBaseUrl); }, {Post})
+        .registerHandler(
+            "/api/v1/search/audio",
+            [db, ml, posterBaseUrl = images.posterBaseUrl](HttpRequestPtr req)
+            { return mediaSearchHandler(db, ml, MediaKind::Audio, req, posterBaseUrl); }, {Post})
+        .registerHandler("/api/v1/search/text",
+                         [db, ml, posterBaseUrl = images.posterBaseUrl](HttpRequestPtr req)
+                         { return textSearchHandler(db, ml, req, posterBaseUrl); }, {Post})
         .registerHandler("/api/v1/movies/{movie_id}",
-                         [db, tmdb](HttpRequestPtr, std::string movieId)
-                         { return movieCardHandler(db, tmdb, std::move(movieId)); }, {Get})
+                         [db, tmdb, images](HttpRequestPtr, std::string movieId)
+                         { return movieCardHandler(db, tmdb, std::move(movieId), images); }, {Get})
         .registerHandler("/api/v1/movies/{movie_id}/rating",
                          [db](HttpRequestPtr req, std::string movieId)
                          { return setRatingHandler(db, req, std::move(movieId)); }, {Put})
@@ -182,12 +191,15 @@ int main()
                          [db](HttpRequestPtr req, std::string reviewId)
                          { return deleteReviewHandler(db, req, std::move(reviewId)); }, {Delete})
         .registerHandler("/api/v1/users/me/reviews",
-                         [db](HttpRequestPtr req) { return myReviewsHandler(db, req); }, {Get})
+                         [db, posterBaseUrl = images.posterBaseUrl](HttpRequestPtr req)
+                         { return myReviewsHandler(db, req, posterBaseUrl); }, {Get})
         .registerHandler("/api/v1/users/me/ratings",
-                         [db](HttpRequestPtr req) { return listRatingsHandler(db, req); }, {Get})
-        .registerHandler("/api/v1/users/me/lists/{list_type}",
-                         [db](HttpRequestPtr req, std::string listType)
-                         { return listMoviesHandler(db, req, std::move(listType)); }, {Get})
+                         [db, posterBaseUrl = images.posterBaseUrl](HttpRequestPtr req)
+                         { return listRatingsHandler(db, req, posterBaseUrl); }, {Get})
+        .registerHandler(
+            "/api/v1/users/me/lists/{list_type}",
+            [db, posterBaseUrl = images.posterBaseUrl](HttpRequestPtr req, std::string listType)
+            { return listMoviesHandler(db, req, std::move(listType), posterBaseUrl); }, {Get})
         .registerHandler(
             "/api/v1/users/me/lists/{list_type}/{movie_id}",
             [db](HttpRequestPtr req, std::string listType, std::string movieId)

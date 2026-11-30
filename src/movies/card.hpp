@@ -1,5 +1,6 @@
 #pragma once
 
+#include "movies/media.hpp"
 #include "movies/tmdb_client.hpp"
 
 #include <drogon/HttpResponse.h>
@@ -15,9 +16,6 @@
 // Карточка фильма (#17630, тег Movies в api/openapi.yaml). Источник - таблица movies, кеш TMDB
 // (#17393 п. 2, contracts/db-schema.md); фильма там нет - TMDB, и фильм сохраняется (#18843).
 
-// Начало URL постера на CDN TMDB, к нему дописывается movies.poster_path (db-schema.md).
-inline constexpr std::string_view kPosterBaseUrl = "https://image.tmdb.org/t/p/w500";
-
 // movie_id из пути: целое положительное число, иначе nullopt.
 std::optional<std::int64_t> parseMovieId(std::string_view text);
 
@@ -28,4 +26,4 @@ drogon::HttpResponsePtr movieNotFound();
 // 404, фильма нет в кеше, а TMDB недоступен - 503.
 drogon::Task<drogon::HttpResponsePtr> movieCardHandler(drogon::orm::DbClientPtr db,
                                                        std::shared_ptr<TmdbService> tmdb,
-                                                       std::string movieId);
+                                                       std::string movieId, MovieImageUrls images);

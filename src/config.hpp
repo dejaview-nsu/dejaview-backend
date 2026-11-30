@@ -65,6 +65,7 @@ struct Config
     OidcClient vk;  // только clientId: VK ID обходится без секрета приложения (PKCE)
     MlConfig ml;
     std::string tmdbAccessToken;
+    std::string mediaBaseUrl;
 };
 
 // Читает настройки из переменных окружения. При некорректном значении бросает std::runtime_error.

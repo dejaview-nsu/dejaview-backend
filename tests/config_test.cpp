@@ -27,7 +27,7 @@ class LoadConfigTest : public ::testing::Test
               "OIDC_YANDEX_CLIENT_SECRET", "OIDC_GOOGLE_CLIENT_ID", "OIDC_GOOGLE_CLIENT_SECRET",
               "OIDC_VK_CLIENT_ID", "ML_URL", "ML_MAX_CONCURRENT", "ML_IMAGE_TIMEOUT_MS",
               "ML_VIDEO_TIMEOUT_MS", "ML_TEXT_TIMEOUT_MS", "ML_AUDIO_TIMEOUT_MS",
-              "ML_FAILURES_TO_OPEN", "ML_OPEN_FOR_MS", "TMDB_ACCESS_TOKEN"})
+              "ML_FAILURES_TO_OPEN", "ML_OPEN_FOR_MS", "TMDB_ACCESS_TOKEN", "MEDIA_BASE_URL"})
         {
             unsetenv(name);
         }
@@ -43,12 +43,45 @@ class LoadConfigTest : public ::testing::Test
              {"SMTP_URL", "SMTP_FROM", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_LINK_SHORTENER",
               "ML_URL", "ML_MAX_CONCURRENT", "ML_IMAGE_TIMEOUT_MS", "ML_VIDEO_TIMEOUT_MS",
               "ML_TEXT_TIMEOUT_MS", "ML_AUDIO_TIMEOUT_MS", "ML_FAILURES_TO_OPEN", "ML_OPEN_FOR_MS",
-              "TMDB_ACCESS_TOKEN"})
+              "TMDB_ACCESS_TOKEN", "MEDIA_BASE_URL"})
         {
             unsetenv(name);
         }
     }
 };
+
+TEST_F(LoadConfigTest, DefaultsMovieImagesToTmdbCdn)
+{
+    EXPECT_EQ(loadConfig().mediaBaseUrl, "https://image.tmdb.org/t/p");
+    setenv("MEDIA_BASE_URL", "", 1);
+    EXPECT_EQ(loadConfig().mediaBaseUrl, "https://image.tmdb.org/t/p");
+}
+
+TEST_F(LoadConfigTest, ReadsMediaBaseUrlWithoutTrailingSlash)
+{
+    setenv("MEDIA_BASE_URL", "https://dev.example.org/media/", 1);
+    EXPECT_EQ(loadConfig().mediaBaseUrl, "https://dev.example.org/media");
+}
+
+TEST_F(LoadConfigTest, ReadsMediaBaseUrlWithExplicitPort)
+{
+    setenv("MEDIA_BASE_URL", "https://dev.example.org:8443/media", 1);
+    EXPECT_EQ(loadConfig().mediaBaseUrl, "https://dev.example.org:8443/media");
+}
+
+TEST_F(LoadConfigTest, RejectsInvalidMediaBaseUrls)
+{
+    for (const char *url :
+         {"/media", "https://", "https:///media", "https://dev.example.org/a b",
+          "https://user:secret@dev.example.org/media", "https://dev.example.org/media?key=value",
+          "https://dev.example.org/media#poster", "https://dev.example.org:abc/media",
+          "https://dev.example.org:65536/media"})
+    {
+        SCOPED_TRACE(url);
+        setenv("MEDIA_BASE_URL", url, 1);
+        EXPECT_THROW(loadConfig(), std::runtime_error);
+    }
+}
 
 TEST_F(LoadConfigTest, UsesDefaultPort)
 {

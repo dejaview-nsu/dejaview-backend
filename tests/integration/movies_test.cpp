@@ -75,9 +75,11 @@ class MovieCardTest : public DbTest
 
     std::shared_ptr<TmdbService> tmdb;
 
-    HttpResponsePtr card(const std::string &movieId)
+    HttpResponsePtr card(const std::string &movieId,
+                         MovieImageUrls images = {"https://image.tmdb.org/t/p/w500",
+                                                  "https://image.tmdb.org/t/p/w185"})
     {
-        return run(movieCardHandler(db, tmdb, movieId));
+        return run(movieCardHandler(db, tmdb, movieId, images));
     }
 
     static void expectError(const HttpResponsePtr &response, HttpStatusCode status,
@@ -128,6 +130,24 @@ TEST_F(MovieCardTest, FullCardMatchesMoviesRow)
     })"));
 }
 
+TEST_F(MovieCardTest, UsesMediaMirrorForPosterAndActorPhoto)
+{
+    fakeReply("/3/movie/157336", k200OK, kInterstellar);
+    const MovieImageUrls images{"https://dev.example.org/media/w500",
+                                "https://dev.example.org/media/w185"};
+    for (int request = 0; request < 2; ++request)
+    {
+        const auto response = card("157336", images);
+        ASSERT_EQ(response->statusCode(), k200OK);
+        const auto json = body(response);
+        EXPECT_EQ(json["poster_url"].asString(),
+                  "https://dev.example.org/media/w500/poster-157336.jpg");
+        ASSERT_EQ(json["actors"].size(), 1U);
+        EXPECT_EQ(json["actors"][0]["photo_url"].asString(),
+                  "https://dev.example.org/media/w185/profile-3895.jpg");
+    }
+}
+
 TEST_F(MovieCardTest, EmptyFieldsAreNullAndEmptyLists)
 {
     db->execSqlSync(
@@ -142,6 +162,21 @@ TEST_F(MovieCardTest, EmptyFieldsAreNullAndEmptyLists)
         "overview": null, "genres": [], "countries": [], "crew": [], "actors": [],
         "average_rating": null, "ratings_count": 0
     })"));
+}
+
+TEST_F(MovieCardTest, OmitsImagePathsOutsideTheFlatImageCatalog)
+{
+    db->execSqlSync(
+        "INSERT INTO movies (movie_id, title, original_title, poster_path, actors) "
+        "VALUES (603, 'Матрица', 'The Matrix', '/archive/poster.jpg', $1::jsonb)",
+        R"([{"person_id": 1, "name": "Актёр", "profile_path": "/portrait.svg"}])");
+
+    const auto response = card("603");
+    ASSERT_EQ(response->statusCode(), k200OK);
+    const auto json = body(response);
+    EXPECT_TRUE(json["poster_url"].isNull());
+    ASSERT_EQ(json["actors"].size(), 1U);
+    EXPECT_TRUE(json["actors"][0]["photo_url"].isNull());
 }
 
 TEST_F(MovieCardTest, PublicAverageIncludesPreservedRatingsAndRoundsToOneDecimal)

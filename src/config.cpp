@@ -1,9 +1,12 @@
 #include "config.hpp"
 
+#include <curl/curl.h>
+
 #include <charconv>
 #include <cstdlib>
 #include <format>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
@@ -67,6 +70,30 @@ std::string readUrl(const char *name, std::string_view url)
 }
 
 std::string readAppUrl() { return readUrl("APP_URL", env("APP_URL").value_or("")); }
+
+std::string readMediaBaseUrl()
+{
+    const auto url = env("MEDIA_BASE_URL").value_or("");
+    if (url.empty())
+    {
+        return "https://image.tmdb.org/t/p";
+    }
+
+    auto baseUrl = readUrl("MEDIA_BASE_URL", url);
+    const auto hostAndPath = url.substr(url.find("://") + 3);
+    const auto authority = hostAndPath.substr(0, hostAndPath.find('/'));
+    const std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> parsed(curl_url(), curl_url_cleanup);
+    if (authority.empty() || authority.starts_with(':') ||
+        url.find_first_of("?#\\ \t\r\n\f\v") != std::string_view::npos || !parsed ||
+        curl_url_set(parsed.get(), CURLUPART_URL, baseUrl.c_str(), CURLU_DISALLOW_USER) !=
+            CURLUE_OK)
+    {
+        throw std::runtime_error(
+            "MEDIA_BASE_URL: ожидается корректный HTTP(S)-адрес без учётных данных, пробелов, "
+            "строки запроса и фрагмента");
+    }
+    return baseUrl;
+}
 
 SmtpConfig readSmtp()
 {
@@ -155,5 +182,6 @@ Config loadConfig()
         .vk = {.clientId = std::string(env("OIDC_VK_CLIENT_ID").value_or(""))},
         .ml = readMl(),
         .tmdbAccessToken = std::string(env("TMDB_ACCESS_TOKEN").value_or("")),
+        .mediaBaseUrl = readMediaBaseUrl(),
     };
 }

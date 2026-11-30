@@ -3,6 +3,7 @@
 #include "auth/session.hpp"
 #include "error_response.hpp"
 #include "movies/card.hpp"
+#include "movies/media.hpp"
 
 #include <drogon/drogon.h>
 
@@ -57,7 +58,7 @@ HttpResponsePtr invalidParameter(std::string_view field)
 
 // Без listType источник плиток — собственные оценки пользователя.
 Task<HttpResponsePtr> listPage(orm::DbClientPtr db, HttpRequestPtr req, std::int64_t userId,
-                               std::optional<std::string> listType)
+                               std::optional<std::string> listType, std::string posterBaseUrl)
 {
     const auto query = parseListQuery(req->getParameter("sort"), req->getParameter("q"),
                                       req->getParameter("page"));
@@ -85,11 +86,13 @@ Task<HttpResponsePtr> listPage(orm::DbClientPtr db, HttpRequestPtr req, std::int
             "FROM ratings WHERE movie_id = l.movie_id) x "
             "WHERE strpos(lower(m.title), lower($3::text COLLATE \"ru-RU-x-icu\")) > 0) "
             "SELECT json_build_object('movies', coalesce((SELECT json_agg(json_build_object("
-            "'movie_id', movie_id, 'title', title, 'poster_url', $6 || poster_path, "
+            "'movie_id', movie_id, 'title', title, 'poster_url', "
+            "CASE WHEN poster_path COLLATE \"C\" ~* $7 THEN $6 || poster_path END, "
             "'average_rating', average_rating, 'user_rating', user_rating) ORDER BY n) "
             "FROM found WHERE n BETWEEN $4 AND $5), '[]'), "
             "'total', (SELECT count(*) FROM found))::text AS page",
-        userId, listType, query->q, first, first + kPageSize - 1, std::string(kPosterBaseUrl));
+        userId, listType, query->q, first, first + kPageSize - 1, posterBaseUrl,
+        std::string(kMovieImagePathPattern));
 
     auto response = HttpResponse::newHttpResponse(k200OK, CT_APPLICATION_JSON);
     response->setBody(result[0]["page"].as<std::string>());
@@ -130,7 +133,7 @@ std::expected<ListQuery, std::string_view> parseListQuery(std::string_view sort,
 }
 
 Task<HttpResponsePtr> listMoviesHandler(orm::DbClientPtr db, HttpRequestPtr req,
-                                        std::string listType)
+                                        std::string listType, std::string posterBaseUrl)
 {
     const auto user = co_await requireSession(db, req);
     if (!user)
@@ -141,17 +144,19 @@ Task<HttpResponsePtr> listMoviesHandler(orm::DbClientPtr db, HttpRequestPtr req,
     {
         co_return invalidParameter("list_type");
     }
-    co_return co_await listPage(db, req, user->userId, std::move(listType));
+    co_return co_await listPage(db, req, user->userId, std::move(listType),
+                                std::move(posterBaseUrl));
 }
 
-Task<HttpResponsePtr> listRatingsHandler(orm::DbClientPtr db, HttpRequestPtr req)
+Task<HttpResponsePtr> listRatingsHandler(orm::DbClientPtr db, HttpRequestPtr req,
+                                         std::string posterBaseUrl)
 {
     const auto user = co_await requireSession(db, req);
     if (!user)
     {
         co_return user.error();
     }
-    co_return co_await listPage(db, req, user->userId, std::nullopt);
+    co_return co_await listPage(db, req, user->userId, std::nullopt, std::move(posterBaseUrl));
 }
 
 Task<HttpResponsePtr> addToListHandler(orm::DbClientPtr db, HttpRequestPtr req,

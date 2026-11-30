@@ -40,11 +40,13 @@ std::expected<ListQuery, std::string_view> parseListQuery(std::string_view sort,
 // GET /users/me/lists/{list_type}: {movies, total}, по 24 фильма на странице.
 drogon::Task<drogon::HttpResponsePtr> listMoviesHandler(drogon::orm::DbClientPtr db,
                                                         drogon::HttpRequestPtr req,
-                                                        std::string listType);
+                                                        std::string listType,
+                                                        std::string posterBaseUrl);
 
 // GET /users/me/ratings: {movies, total}, только фильмы с оценкой пользователя.
 drogon::Task<drogon::HttpResponsePtr> listRatingsHandler(drogon::orm::DbClientPtr db,
-                                                         drogon::HttpRequestPtr req);
+                                                         drogon::HttpRequestPtr req,
+                                                         std::string posterBaseUrl);
 
 // PUT /users/me/lists/{list_type}/{movie_id}: 204 и при повторе, фильма нет в movies - 404.
 drogon::Task<drogon::HttpResponsePtr> addToListHandler(drogon::orm::DbClientPtr db,
