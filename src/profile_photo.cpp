@@ -175,3 +175,61 @@ Task<HttpResponsePtr> putProfilePhotoHandler(orm::DbClientPtr db, HttpRequestPtr
     body["avatar_url"] = profilePhotoUrl(settings.apiUrl, key);
     co_return privateResponse(HttpResponse::newHttpJsonResponse(body));
 }
+
+Task<HttpResponsePtr> getProfilePhotoHandler(orm::DbClientPtr db, HttpRequestPtr req,
+                                             ProfilePhotoSettings settings)
+{
+    const auto user = co_await requireSession(db, req);
+    if (!user)
+    {
+        co_return privateResponse(user.error());
+    }
+
+    auto key = user->avatarKey;
+    constexpr int kMaxAttempts = 2;
+    for (int attempt = 0; attempt < kMaxAttempts; ++attempt)
+    {
+        if (key.empty() || !settings.storage)
+        {
+            break;
+        }
+        auto object = co_await settings.storage->get(settings.bucket, key, kMaxProfilePhotoBytes);
+        if (object)
+        {
+            co_return photoResponse(std::move(*object));
+        }
+        if (object.error() != MinioError::NotFound)
+        {
+            break;
+        }
+        auto current = co_await currentPhotoKey(db, user->userId);
+        if (current == key)
+        {
+            LOG_WARN << "MinIO не нашёл фото профиля пользователя " << user->userId;
+            break;
+        }
+        key = std::move(current);
+    }
+    if (key.empty())
+    {
+        co_return privateResponse(
+            errorResponse(k404NotFound, "NOT_FOUND", "Фото профиля не найдено"));
+    }
+    co_return privateResponse(internalError());
+}
+
+Task<HttpResponsePtr> deleteProfilePhotoHandler(orm::DbClientPtr db, HttpRequestPtr req,
+                                                ProfilePhotoSettings settings)
+{
+    const auto user = co_await requireSession(db, req);
+    if (!user)
+    {
+        co_return user.error();
+    }
+    if (!co_await setPhotoKey(db, user->userId, settings.bucket, std::nullopt))
+    {
+        LOG_WARN << "Фото профиля: отсутствует активный владелец " << user->userId;
+        co_return internalError();
+    }
+    co_return HttpResponse::newHttpResponse(k204NoContent, CT_NONE);
+}
