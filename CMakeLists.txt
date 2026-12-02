@@ -11,6 +11,8 @@ find_package(PostgreSQL CONFIG REQUIRED)
 find_package(libsodium CONFIG REQUIRED)
 find_package(CURL CONFIG REQUIRED)
 find_package(ICU CONFIG REQUIRED)
+find_package(PNG CONFIG REQUIRED)
+find_package(libjpeg-turbo CONFIG REQUIRED)
 
 # libmagic системная (apt: libmagic-dev, в образе libmagic1t64 с базой правил), не из Conan:
 # база правил - файл системы, и на всех стадиях Docker одна Ubuntu. pkg-config в образах нет
@@ -47,6 +49,9 @@ add_library(dejaview-core STATIC
     src/movies/tmdb_client.cpp
     src/movies/tmdb_movie.cpp
     src/profile.cpp
+    src/profile_photo.cpp
+    src/profile_photo_multipart.cpp
+    src/profile_photo_validation.cpp
     src/ratings.cpp
     src/reviews.cpp
     src/auth/captcha.cpp
@@ -75,7 +80,7 @@ add_library(dejaview-core STATIC
 target_compile_features(dejaview-core PUBLIC cxx_std_23)
 target_include_directories(dejaview-core PUBLIC src)
 target_link_libraries(dejaview-core PUBLIC Drogon::Drogon libsodium::libsodium CURL::libcurl
-                      ICU::uc libmagic)
+                      ICU::uc libmagic PNG::PNG libjpeg-turbo::turbojpeg-static)
 
 # Санитайзеры (ASan + UBSan): чтение за границей, переполнение и UB роняют тест, а не проходят
 # молча. Отдельная сборка в build-sanitize - docs/code.md

@@ -21,6 +21,7 @@ struct SessionUser
     std::string username;
     bool hasPassword;
     std::string expiresAt;  // ISO 8601 в UTC, как SessionInfo.expires_at
+    std::string avatarKey;
 };
 
 // Новая сессия: токен для cookie dv_session и пользователь. Сессия из cookie запроса, если была,
@@ -36,7 +37,8 @@ drogon::Task<NewSession> createSession(drogon::orm::DbClientPtr db, drogon::Http
 // createSession и ответ SessionCreated: тело SessionInfo и cookie dv_session.
 drogon::Task<drogon::HttpResponsePtr> startSession(drogon::orm::DbClientPtr db,
                                                    drogon::HttpRequestPtr req, std::int64_t userId,
-                                                   drogon::HttpStatusCode status = drogon::k200OK);
+                                                   drogon::HttpStatusCode status = drogon::k200OK,
+                                                   std::string apiUrl = {});
 
 // Проверка сессии для операций с sessionCookie: пользователь или готовый ответ 401
 // SESSION_REQUIRED / SESSION_EXPIRED. Отказ пишется в журнал как access_denied (#17094 п. 5.1).
@@ -62,7 +64,8 @@ void clearStaleSessionCookie(const drogon::HttpRequestPtr &req,
 
 // GET /auth/session: SPA узнаёт, гость пользователь или нет (cookie HttpOnly, JS её не видит).
 drogon::Task<drogon::HttpResponsePtr> getSessionHandler(drogon::orm::DbClientPtr db,
-                                                        drogon::HttpRequestPtr req);
+                                                        drogon::HttpRequestPtr req,
+                                                        std::string apiUrl = {});
 
 // POST /auth/logout (#17151): удаляет сессию из cookie и стирает cookie, другие сессии
 // пользоват–еля остаются. Без сессии - 401: клиент считает это успешным выходом.

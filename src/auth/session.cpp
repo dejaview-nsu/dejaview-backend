@@ -3,6 +3,7 @@
 #include "auth/crypto.hpp"
 #include "auth/security_log.hpp"
 #include "error_response.hpp"
+#include "profile_photo.hpp"
 
 #include <drogon/drogon.h>
 
@@ -21,14 +22,17 @@ SessionUser toSessionUser(const orm::Row &row)
     return {.userId = row["user_id"].as<std::int64_t>(),
             .username = row["username"].as<std::string>(),
             .hasPassword = row["has_password"].as<bool>(),
-            .expiresAt = row["expires_at"].as<std::string>()};
+            .expiresAt = row["expires_at"].as<std::string>(),
+            .avatarKey = row["avatar_key"].as<std::string>()};
 }
 
-Json::Value sessionInfo(const SessionUser &user)
+Json::Value sessionInfo(const SessionUser &user, std::string_view apiUrl)
 {
     Json::Value body;
     body["user"]["username"] = user.username;
-    body["user"]["avatar_url"] = Json::Value();  // null до работ по профилю (#17030)
+    body["user"]["avatar_url"] = user.avatarKey.empty()
+                                     ? Json::Value()
+                                     : Json::Value(profilePhotoUrl(apiUrl, user.avatarKey));
     body["user"]["has_password"] = user.hasPassword;
     body["expires_at"] = user.expiresAt;
     return body;
@@ -104,11 +108,11 @@ Task<NewSession> createSession(orm::DbClientPtr db, HttpRequestPtr req, std::int
     // секунду нарушило бы CHECK «не больше 24 ч» (contracts/db-schema.md)
     const std::string token = newToken();
     const auto result = co_await db->execSqlCoro(
-        std::string(
-            "WITH s AS (INSERT INTO sessions (token_hash, user_id, expires_at)"
-            " VALUES (decode($1, 'hex'), $2, now() + interval '24 hours')"
-            " RETURNING user_id, expires_at)"
-            " SELECT u.user_id, u.username, u.password_hash IS NOT NULL AS has_password, ") +
+        std::string("WITH s AS (INSERT INTO sessions (token_hash, user_id, expires_at)"
+                    " VALUES (decode($1, 'hex'), $2, now() + interval '24 hours')"
+                    " RETURNING user_id, expires_at)"
+                    " SELECT u.user_id, u.username, u.avatar_key, u.password_hash IS NOT NULL AS "
+                    "has_password, ") +
             kExpiresAtSql + " FROM s JOIN users u USING (user_id)",
         tokenHash(token), userId);
 
@@ -116,10 +120,10 @@ Task<NewSession> createSession(orm::DbClientPtr db, HttpRequestPtr req, std::int
 }
 
 Task<HttpResponsePtr> startSession(orm::DbClientPtr db, HttpRequestPtr req, std::int64_t userId,
-                                   HttpStatusCode status)
+                                   HttpStatusCode status, std::string apiUrl)
 {
     const NewSession session = co_await createSession(db, req, userId);
-    auto response = HttpResponse::newHttpJsonResponse(sessionInfo(session.user));
+    auto response = HttpResponse::newHttpJsonResponse(sessionInfo(session.user, apiUrl));
     response->setStatusCode(status);
     response->addCookie(sessionCookie(session.token));
     co_return response;
@@ -134,7 +138,8 @@ Task<> resolveSession(orm::DbClientPtr db, HttpRequestPtr req)
     }
     // Заблокированный пользователь теряет доступ сразу, не дожидаясь конца сессии
     const auto result = co_await db->execSqlCoro(
-        std::string("SELECT u.user_id, u.username, u.password_hash IS NOT NULL AS has_password, ") +
+        std::string("SELECT u.user_id, u.username, u.avatar_key, "
+                    "u.password_hash IS NOT NULL AS has_password, ") +
             kExpiresAtSql +
             " FROM sessions s JOIN users u USING (user_id)"
             " WHERE s.token_hash = decode($1, 'hex') AND s.expires_at > now()"
@@ -171,11 +176,11 @@ Task<std::expected<SessionUser, HttpResponsePtr>> requireSession(orm::DbClientPt
     co_return user;
 }
 
-Task<HttpResponsePtr> getSessionHandler(orm::DbClientPtr db, HttpRequestPtr req)
+Task<HttpResponsePtr> getSessionHandler(orm::DbClientPtr db, HttpRequestPtr req, std::string apiUrl)
 {
     // Без журнала: SPA спрашивает сессию при каждой загрузке, у гостя это не попытка доступа
     const auto user = co_await checkSession(db, req);
-    co_return user ? HttpResponse::newHttpJsonResponse(sessionInfo(*user)) : user.error();
+    co_return user ? HttpResponse::newHttpJsonResponse(sessionInfo(*user, apiUrl)) : user.error();
 }
 
 Task<HttpResponsePtr> logoutHandler(orm::DbClientPtr db, HttpRequestPtr req)
