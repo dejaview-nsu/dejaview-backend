@@ -22,12 +22,17 @@ class LoadConfigTest : public ::testing::Test
         setenv("SMTP_FROM", "noreply@dejaview.ru", 1);
         unsetenv("SMTP_USER");
         unsetenv("SMTP_PASSWORD");
-        for (const char *name :
-             {"EMAIL_LINK_SHORTENER", "API_URL", "OIDC_YANDEX_CLIENT_ID",
-              "OIDC_YANDEX_CLIENT_SECRET", "OIDC_GOOGLE_CLIENT_ID", "OIDC_GOOGLE_CLIENT_SECRET",
-              "OIDC_VK_CLIENT_ID", "ML_URL", "ML_MAX_CONCURRENT", "ML_IMAGE_TIMEOUT_MS",
-              "ML_VIDEO_TIMEOUT_MS", "ML_TEXT_TIMEOUT_MS", "ML_AUDIO_TIMEOUT_MS",
-              "ML_FAILURES_TO_OPEN", "ML_OPEN_FOR_MS", "TMDB_ACCESS_TOKEN", "MEDIA_BASE_URL"})
+        for (const char *name : {"EMAIL_LINK_SHORTENER",  "API_URL",
+                                 "OIDC_YANDEX_CLIENT_ID", "OIDC_YANDEX_CLIENT_SECRET",
+                                 "OIDC_GOOGLE_CLIENT_ID", "OIDC_GOOGLE_CLIENT_SECRET",
+                                 "OIDC_VK_CLIENT_ID",     "ML_URL",
+                                 "ML_MAX_CONCURRENT",     "ML_IMAGE_TIMEOUT_MS",
+                                 "ML_VIDEO_TIMEOUT_MS",   "ML_TEXT_TIMEOUT_MS",
+                                 "ML_AUDIO_TIMEOUT_MS",   "ML_FAILURES_TO_OPEN",
+                                 "ML_OPEN_FOR_MS",        "TMDB_ACCESS_TOKEN",
+                                 "MEDIA_BASE_URL",        "MINIO_ENDPOINT",
+                                 "MINIO_ROOT_USER",       "MINIO_ROOT_PASSWORD",
+                                 "MINIO_PROFILE_BUCKET"})
         {
             unsetenv(name);
         }
@@ -43,12 +48,62 @@ class LoadConfigTest : public ::testing::Test
              {"SMTP_URL", "SMTP_FROM", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_LINK_SHORTENER",
               "ML_URL", "ML_MAX_CONCURRENT", "ML_IMAGE_TIMEOUT_MS", "ML_VIDEO_TIMEOUT_MS",
               "ML_TEXT_TIMEOUT_MS", "ML_AUDIO_TIMEOUT_MS", "ML_FAILURES_TO_OPEN", "ML_OPEN_FOR_MS",
-              "TMDB_ACCESS_TOKEN", "MEDIA_BASE_URL"})
+              "TMDB_ACCESS_TOKEN", "MEDIA_BASE_URL", "MINIO_ENDPOINT", "MINIO_ROOT_USER",
+              "MINIO_ROOT_PASSWORD", "MINIO_PROFILE_BUCKET"})
         {
             unsetenv(name);
         }
     }
 };
+
+TEST_F(LoadConfigTest, MinioIsOptional)
+{
+    const auto config = loadConfig();
+    EXPECT_FALSE(config.minio);
+    EXPECT_EQ(config.profilePhotoBucket, "profile-photos");
+}
+
+TEST_F(LoadConfigTest, ReadsMinioSettings)
+{
+    setenv("MINIO_ENDPOINT", "minio:9000", 1);
+    setenv("MINIO_ROOT_USER", "some-user", 1);
+    setenv("MINIO_ROOT_PASSWORD", "some-password", 1);
+    setenv("MINIO_PROFILE_BUCKET", "custom-profile-photos", 1);
+
+    const auto config = loadConfig();
+    ASSERT_TRUE(config.minio);
+    EXPECT_EQ(config.minio->endpoint, "http://minio:9000");
+    EXPECT_EQ(config.minio->accessKey, "some-user");
+    EXPECT_EQ(config.minio->secretKey, "some-password");
+    EXPECT_EQ(config.profilePhotoBucket, "custom-profile-photos");
+}
+
+TEST_F(LoadConfigTest, EmptyProfileBucketUsesDefault)
+{
+    setenv("MINIO_PROFILE_BUCKET", "", 1);
+    EXPECT_EQ(loadConfig().profilePhotoBucket, "profile-photos");
+}
+
+TEST_F(LoadConfigTest, RejectsInvalidProfileBucket)
+{
+    setenv("MINIO_PROFILE_BUCKET", "invalid/profile", 1);
+    EXPECT_THROW(loadConfig(), std::runtime_error);
+}
+
+TEST_F(LoadConfigTest, RejectsIncompleteMinioCredentials)
+{
+    setenv("MINIO_ENDPOINT", "https://minio.example", 1);
+    setenv("MINIO_ROOT_USER", "some-user", 1);
+    EXPECT_THROW(loadConfig(), std::runtime_error);
+}
+
+TEST_F(LoadConfigTest, RejectsMinioEndpointWithUserInfo)
+{
+    setenv("MINIO_ENDPOINT", "http://user:secret@minio:9000", 1);
+    setenv("MINIO_ROOT_USER", "some-user", 1);
+    setenv("MINIO_ROOT_PASSWORD", "some-password", 1);
+    EXPECT_THROW(loadConfig(), std::runtime_error);
+}
 
 TEST_F(LoadConfigTest, DefaultsMovieImagesToTmdbCdn)
 {
