@@ -52,3 +52,8 @@ drogon::Task<drogon::HttpResponsePtr> updateReviewHandler(drogon::orm::DbClientP
 drogon::Task<drogon::HttpResponsePtr> deleteReviewHandler(drogon::orm::DbClientPtr db,
                                                           drogon::HttpRequestPtr req,
                                                           std::string reviewId);
+
+// PUT/DELETE /reviews/{review_id}/reaction
+drogon::Task<drogon::HttpResponsePtr> reviewReactionHandler(drogon::orm::DbClientPtr db,
+                                                            drogon::HttpRequestPtr req,
+                                                            std::string reviewId);

@@ -218,6 +218,9 @@ int main()
         .registerHandler("/api/v1/reviews/{review_id}",
                          [db](HttpRequestPtr req, std::string reviewId)
                          { return deleteReviewHandler(db, req, std::move(reviewId)); }, {Delete})
+        .registerHandler(
+            "/api/v1/reviews/{review_id}/reaction", [db](HttpRequestPtr req, std::string reviewId)
+            { return reviewReactionHandler(db, req, std::move(reviewId)); }, {Put, Delete})
         .registerHandler("/api/v1/users/me/reviews",
                          [db, posterBaseUrl = images.posterBaseUrl](HttpRequestPtr req)
                          { return myReviewsHandler(db, req, posterBaseUrl); }, {Get})
