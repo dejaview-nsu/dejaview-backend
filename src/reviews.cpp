@@ -225,6 +225,12 @@ std::optional<int> parseReaction(const HttpRequestPtr &req)
     }
     return std::nullopt;
 }
+
+Json::Value reactionJson(const orm::Field &field)
+{
+    return field.isNull() ? Json::Value()
+                          : Json::Value(field.as<int>() == kLike ? kLikeName : kDislikeName);
+}
 }  // namespace
 
 std::expected<ReviewsQuery, std::string_view> parseReviewsQuery(std::string_view sort,
@@ -274,9 +280,13 @@ Task<HttpResponsePtr> movieReviewsHandler(orm::DbClientPtr db, HttpRequestPtr re
     // для has_more идут сверх лимита массива других отзывов.
     const auto rows =
         co_await db->execSqlCoro(std::string("SELECT ") + kReviewColumns +
-                                     ", coalesce(r.user_id = $2::bigint, false) AS is_own "
+                                     ", coalesce(r.user_id = $2::bigint, false) AS is_own, "
+                                     "own_reaction.reaction AS my_reaction "
                                      "FROM reviews r LEFT JOIN users u ON u.user_id = r.user_id " +
                                      kReactionCounts +
+                                     "LEFT JOIN review_reactions own_reaction ON "
+                                     "own_reaction.review_id = r.review_id AND "
+                                     "own_reaction.user_id = $2 "
                                      "WHERE r.movie_id = $1 AND ($5::boolean OR $2 IS NULL OR "
                                      "r.user_id IS DISTINCT FROM $2) "
                                      "ORDER BY " +
@@ -301,7 +311,12 @@ Task<HttpResponsePtr> movieReviewsHandler(orm::DbClientPtr db, HttpRequestPtr re
         }
         else
         {
-            reviews.append(reviewJson(row));
+            auto review = reviewJson(row);
+            if (user)
+            {
+                review["my_reaction"] = reactionJson(row["my_reaction"]);
+            }
+            reviews.append(std::move(review));
         }
     }
     body["reviews"] = std::move(reviews);
