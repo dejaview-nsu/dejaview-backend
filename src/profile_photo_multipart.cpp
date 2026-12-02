@@ -39,4 +39,72 @@ std::string_view trim(std::string_view value)
     }
     return value.substr(first, value.find_last_not_of(" \t") - first + 1);
 }
+
+// Заголовки Content-Type и Content-Disposition используют одинаковый синтаксис параметров.
+class Parameters
+{
+  public:
+    explicit Parameters(std::string_view header)
+        : type(trim(header.substr(0, header.find(';')))),
+          rest_(header.substr(std::min(header.find(';'), header.size())))
+    {
+    }
+
+    struct Parameter
+    {
+        std::string_view name;
+        std::string value;
+    };
+
+    [[nodiscard]] bool empty() const { return trim(rest_).empty(); }
+
+    std::optional<Parameter> next()
+    {
+        rest_ = trim(rest_);
+        if (!rest_.starts_with(';'))
+        {
+            return std::nullopt;
+        }
+        rest_.remove_prefix(1);
+        const auto equals = rest_.find_first_of("=;");
+        if (equals == std::string_view::npos || rest_[equals] != '=')
+        {
+            return std::nullopt;
+        }
+        const auto name = trim(rest_.substr(0, equals));
+        rest_ = trim(rest_.substr(equals + 1));
+        if (name.empty() || rest_.empty())
+        {
+            return std::nullopt;
+        }
+
+        if (!rest_.starts_with('"'))
+        {
+            const auto value = trim(rest_.substr(0, rest_.find(';')));
+            rest_.remove_prefix(std::min(rest_.find(';'), rest_.size()));
+            return Parameter{name, std::string(value)};
+        }
+
+        std::string value;
+        for (std::size_t i = 1; i < rest_.size(); ++i)
+        {
+            if (rest_[i] == '"')
+            {
+                rest_.remove_prefix(i + 1);
+                return Parameter{name, std::move(value)};
+            }
+            if (rest_[i] == '\\' && ++i == rest_.size())
+            {
+                break;
+            }
+            value += rest_[i];
+        }
+        return std::nullopt;
+    }
+
+    const std::string_view type;
+
+  private:
+    std::string_view rest_;
+};
 }  // namespace
