@@ -107,4 +107,39 @@ class Parameters
   private:
     std::string_view rest_;
 };
+
+std::optional<std::string> boundary(std::string_view mediaType)
+{
+    Parameters params(mediaType);
+    if (!equalsAscii(params.type, "multipart/form-data"))
+    {
+        return std::nullopt;
+    }
+    std::optional<std::string> value;
+    while (!params.empty())
+    {
+        auto param = params.next();
+        if (!param)
+        {
+            return std::nullopt;
+        }
+        if (equalsAscii(param->name, "boundary"))
+        {
+            if (value)
+            {
+                return std::nullopt;
+            }
+            value = std::move(param->value);
+        }
+    }
+
+    constexpr std::string_view allowed =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'()+_,-./:=? ";
+    if (!value || value->empty() || value->size() > kMaxBoundaryBytes || value->ends_with(' ') ||
+        value->find_first_not_of(allowed) != std::string::npos)
+    {
+        return std::nullopt;
+    }
+    return value;
+}
 }  // namespace
