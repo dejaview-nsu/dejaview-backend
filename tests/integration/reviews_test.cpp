@@ -299,6 +299,101 @@ class ReviewWritesTest : public ReviewsTest
     }
 };
 
+class ReviewReactionsTest : public ReviewWritesTest
+{
+  protected:
+    HttpResponsePtr reactTo(HttpMethod method, std::int64_t reviewId, const Json::Value &reaction,
+                            const Cookies &cookies = kOther)
+    {
+        Json::Value json;
+        if (method == Put)
+        {
+            json["reaction"] = reaction;
+        }
+        const auto id = std::to_string(reviewId);
+        return run(reviewReactionHandler(
+            db, request(method, "/api/v1/reviews/" + id + "/reaction", json, cookies), id));
+    }
+};
+
+TEST_F(ReviewReactionsTest, SetSwitchAndRemoveUpdateCountsSortAndViewerState)
+{
+    const auto author = std::stoll(scalar("SELECT user_id FROM users WHERE username = 'author'"));
+    const auto target = addReview(author, 20);
+    const auto newer = addReview(kDeletedAuthor, 10);
+    const auto viewerReview = [&]
+    { return body(reviews("157336", "oldest", "", kOther))["reviews"][0]; };
+    ASSERT_TRUE(viewerReview().isMember("my_reaction"));
+    EXPECT_TRUE(viewerReview()["my_reaction"].isNull());
+
+    ASSERT_EQ(reactTo(Put, target, "like")->statusCode(), k204NoContent);
+    ASSERT_EQ(reactTo(Put, target, "like")->statusCode(), k204NoContent);
+    EXPECT_EQ(viewerReview()["likes"].asInt64(), 1);
+    EXPECT_EQ(viewerReview()["my_reaction"].asString(), "like");
+    EXPECT_EQ(ids(reviews("157336", "best")), (std::vector<std::int64_t>{target, newer}));
+    EXPECT_EQ(ids(reviews("157336", "worst")), (std::vector<std::int64_t>{newer, target}));
+    EXPECT_FALSE(body(reviews("157336", "oldest"))["reviews"][0].isMember("my_reaction"));
+    EXPECT_FALSE(
+        body(reviews("157336", "oldest", "", kAuthor))["own_review"].isMember("my_reaction"));
+
+    ASSERT_EQ(reactTo(Put, target, "dislike")->statusCode(), k204NoContent);
+    EXPECT_EQ(viewerReview()["likes"].asInt64(), 0);
+    EXPECT_EQ(viewerReview()["dislikes"].asInt64(), 1);
+    EXPECT_EQ(viewerReview()["my_reaction"].asString(), "dislike");
+    EXPECT_EQ(ids(reviews("157336", "best")), (std::vector<std::int64_t>{newer, target}));
+    EXPECT_EQ(ids(reviews("157336", "worst")), (std::vector<std::int64_t>{target, newer}));
+
+    ASSERT_EQ(reactTo(Delete, target, {})->statusCode(), k204NoContent);
+    ASSERT_EQ(reactTo(Delete, target, {})->statusCode(), k204NoContent);
+    EXPECT_EQ(viewerReview()["dislikes"].asInt64(), 0);
+    EXPECT_TRUE(viewerReview()["my_reaction"].isNull());
+    EXPECT_EQ(ids(reviews("157336", "worst")), (std::vector<std::int64_t>{newer, target}));
+    EXPECT_EQ(scalar("SELECT count(*) FROM user_actions WHERE action = 'reaction_set'"), "2");
+    EXPECT_EQ(scalar("SELECT count(*) FROM user_actions WHERE action = 'reaction_remove'"), "1");
+}
+
+TEST_F(ReviewReactionsTest, RequiresSessionAndRejectsOwnOrMissingReviews)
+{
+    const auto author = std::stoll(scalar("SELECT user_id FROM users WHERE username = 'author'"));
+    const auto target = addReview(author, 10);
+    for (const auto method : {Put, Delete})
+    {
+        EXPECT_EQ(reactTo(method, target, "like", {})->statusCode(), k401Unauthorized);
+        const auto own = reactTo(method, target, "like", kAuthor);
+        EXPECT_EQ(own->statusCode(), k403Forbidden);
+        EXPECT_EQ(body(own)["code"].asString(), "REVIEW_REACTION_FORBIDDEN");
+        for (const auto invalidId : {std::int64_t{0}, target + 1})
+        {
+            const auto missing = reactTo(method, invalidId, "like");
+            EXPECT_EQ(missing->statusCode(), k404NotFound);
+            EXPECT_EQ(body(missing)["code"].asString(), "REVIEW_NOT_FOUND");
+        }
+    }
+    EXPECT_EQ(scalar("SELECT count(*) FROM review_reactions"), "0");
+    EXPECT_EQ(scalar("SELECT count(*) FROM user_actions"), "0");
+}
+
+TEST_F(ReviewReactionsTest, ValidatesReactionAndAllowsReactionsOnDeletedAuthorsReviews)
+{
+    const auto target = addReview(kDeletedAuthor, 10);
+    for (const auto &invalid : {Json::Value(), Json::Value(1), Json::Value("unknown")})
+    {
+        const auto response = reactTo(Put, target, invalid);
+        EXPECT_EQ(response->statusCode(), k400BadRequest);
+        EXPECT_EQ(body(response)["code"].asString(), "INVALID_PARAMETER");
+        EXPECT_EQ(body(response)["field"].asString(), "reaction");
+    }
+    EXPECT_EQ(scalar("SELECT count(*) FROM review_reactions"), "0");
+    EXPECT_EQ(reactTo(Put, target, "like")->statusCode(), k204NoContent);
+    EXPECT_EQ(reactTo(Put, target, "dislike", kAuthor)->statusCode(), k204NoContent);
+    const auto authorReview = body(reviews("157336", "", "", kAuthor))["reviews"][0];
+    EXPECT_EQ(authorReview["my_reaction"].asString(), "dislike");
+    EXPECT_EQ(authorReview["likes"].asInt64(), 1);
+    EXPECT_EQ(authorReview["dislikes"].asInt64(), 1);
+    EXPECT_EQ(body(reviews("157336", "", "", kOther))["reviews"][0]["my_reaction"].asString(),
+              "like");
+}
+
 TEST_F(ReviewWritesTest, AcceptsUnicodeBoundsAndOptionalTitle)
 {
     auto json = reviewInput(10000);
