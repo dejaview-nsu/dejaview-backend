@@ -271,3 +271,48 @@ TEST_F(ProfilePhotoTest, UploadsReadsReplacesAndDeletesAgainstMinio)
     EXPECT_EQ(deleted.error(), MinioError::NotFound);
     EXPECT_EQ(scalar("SELECT count(*) FROM profile_photo_cleanup"), "0");
 }
+
+TEST_F(ProfilePhotoTest, ConcurrentReplaceAndDeleteNeverScheduleTheActivePhotoForCleanup)
+{
+    if (!useLocalMinio())
+    {
+        GTEST_SKIP() << "TEST_MINIO_ENDPOINT не задан";
+    }
+    const auto viewer = signIn("viewer");
+    ASSERT_EQ(put(filePart(profilePng(200, 200)), viewer)->statusCode(), k200OK);
+    const auto replacement = profileJpeg(201);
+    std::latch start{1};
+    auto replace = std::async(std::launch::async,
+                              [&]
+                              {
+                                  start.wait();
+                                  return put(filePart(replacement), viewer);
+                              });
+    auto erase = std::async(std::launch::async,
+                            [&]
+                            {
+                                start.wait();
+                                return remove(viewer);
+                            });
+    start.count_down();
+    ASSERT_EQ(replace.get()->statusCode(), k200OK);
+    ASSERT_EQ(erase.get()->statusCode(), k204NoContent);
+
+    EXPECT_EQ(scalar("SELECT count(*) FROM profile_photo_cleanup c JOIN users u "
+                     "ON c.object_key = u.avatar_key"),
+              "0");
+    const auto current = get(viewer);
+    if (scalar("SELECT avatar_key FROM users").empty())
+    {
+        EXPECT_EQ(current->statusCode(), k404NotFound);
+    }
+    else
+    {
+        EXPECT_EQ(current->statusCode(), k200OK);
+        EXPECT_TRUE(current->body() == replacement);
+    }
+    EXPECT_EQ(remove(viewer)->statusCode(), k204NoContent);
+    processProfilePhotoCleanup(db, *settings.storage);
+    processProfilePhotoCleanup(db, *settings.storage);
+    EXPECT_EQ(scalar("SELECT count(*) FROM profile_photo_cleanup"), "0");
+}

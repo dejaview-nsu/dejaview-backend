@@ -128,6 +128,7 @@ add_executable(dejaview-tests
     tests/integration/ratings_test.cpp
     tests/integration/oidc_test.cpp
     tests/integration/password_test.cpp
+    tests/integration/profile_photo_test.cpp
     tests/integration/profile_test.cpp
     tests/integration/registration_test.cpp
     tests/integration/reviews_test.cpp
