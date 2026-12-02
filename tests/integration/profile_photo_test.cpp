@@ -146,3 +146,54 @@ TEST_F(ProfilePhotoTest, RejectsInvalidMultipartAndWrongFileField)
     EXPECT_EQ(response->statusCode(), k400BadRequest);
     EXPECT_EQ(body(response)["code"], "TOO_MANY_FILES");
 }
+
+TEST_F(ProfilePhotoTest, ReportsUnsupportedFormatFromBytes)
+{
+    const auto cookies = signIn("viewer");
+    const auto response = put(filePart("plain text"), cookies);
+    EXPECT_EQ(response->statusCode(), k415UnsupportedMediaType);
+    EXPECT_EQ(body(response)["code"], "UNSUPPORTED_FORMAT");
+    EXPECT_EQ(
+        body(response)["message"],
+        "Неподдерживаемый формат файла. Пожалуйста, загрузите изображение в формате JPG или PNG.");
+}
+
+TEST_F(ProfilePhotoTest, ReportsOversizedFileBeforeFormat)
+{
+    const auto cookies = signIn("viewer");
+    const auto response = put(filePart(std::string(5 * 1024 * 1024 + 1, 'x')), cookies);
+    EXPECT_EQ(response->statusCode(), k413RequestEntityTooLarge);
+    EXPECT_EQ(body(response)["code"], "FILE_TOO_LARGE");
+    EXPECT_EQ(body(response)["message"], "Файл слишком большой. Максимальный размер — 5 МБ.");
+}
+
+TEST_F(ProfilePhotoTest, ReportsInvalidDimensionsAndCorruption)
+{
+    const auto cookies = signIn("viewer");
+    const auto rectangular = put(filePart(profilePng(200, 201)), cookies);
+    EXPECT_EQ(static_cast<int>(rectangular->statusCode()), 422);
+    EXPECT_EQ(body(rectangular)["code"], "INVALID_IMAGE_DIMENSIONS");
+    EXPECT_EQ(body(rectangular)["message"],
+              "Неподходящее разрешение. Минимальное разрешение — 200x200 пикселей, максимальное — "
+              "1024x1024 пикселя.");
+
+    auto image = profilePng(200, 200);
+    image.resize(image.size() / 2);
+    const auto corrupted = put(filePart(image), cookies);
+    EXPECT_EQ(static_cast<int>(corrupted->statusCode()), 422);
+    EXPECT_EQ(body(corrupted)["code"], "FILE_CORRUPTED");
+}
+
+TEST_F(ProfilePhotoTest, FailedUploadPreservesExistingPhotoAndSchedulesCleanup)
+{
+    const auto cookies = signIn("viewer");
+    db->execSqlSync("UPDATE users SET avatar_key = 'previous'");
+    settings.storage = fakeStorage();
+
+    const auto response = put(filePart(profilePng(200, 200)), cookies);
+    EXPECT_EQ(response->statusCode(), k500InternalServerError);
+    EXPECT_EQ(body(response)["code"], "INTERNAL_ERROR");
+    EXPECT_EQ(scalar("SELECT avatar_key FROM users"), "previous");
+    EXPECT_EQ(scalar("SELECT count(*) FROM profile_photo_cleanup WHERE object_key <> 'previous'"),
+              "1");
+}
