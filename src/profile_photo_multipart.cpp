@@ -253,3 +253,53 @@ std::optional<Delimiter> findDelimiter(std::string_view body, std::string_view m
     return std::nullopt;
 }
 }  // namespace
+
+std::expected<std::string_view, PhotoMultipartError> profilePhotoPart(std::string_view mediaType,
+                                                                      std::string_view body)
+{
+    const auto boundaryValue = boundary(mediaType);
+    if (!boundaryValue)
+    {
+        return std::unexpected(PhotoMultipartError::FileRequired);
+    }
+
+    const std::string marker = std::string(kBoundaryDashes) + *boundaryValue;
+    auto current = findDelimiter(body, marker, 0);
+    std::optional<std::string_view> file;
+    std::size_t fileParts = 0;
+    while (current && !current->final)
+    {
+        const auto next = findDelimiter(body, marker, current->nextPart);
+        if (!next || next->offset < current->nextPart + kLineEnd.size())
+        {
+            return std::unexpected(PhotoMultipartError::FileRequired);
+        }
+        const auto part =
+            body.substr(current->nextPart, next->offset - current->nextPart - kLineEnd.size());
+        const auto endHeaders =
+            part.substr(0, kMaxPartHeaderBytes + kEndOfHeaders.size()).find(kEndOfHeaders);
+        if (endHeaders == std::string_view::npos)
+        {
+            return std::unexpected(PhotoMultipartError::FileRequired);
+        }
+        const auto info = partDisposition(part.substr(0, endHeaders));
+        if (!info)
+        {
+            return std::unexpected(PhotoMultipartError::FileRequired);
+        }
+        if ((info->hasFilename || info->name == "file") && ++fileParts > 1)
+        {
+            return std::unexpected(PhotoMultipartError::TooManyFiles);
+        }
+        if (info->name == "file")
+        {
+            file = part.substr(endHeaders + kEndOfHeaders.size());
+        }
+        current = next;
+    }
+    if (!file)
+    {
+        return std::unexpected(PhotoMultipartError::FileRequired);
+    }
+    return *file;
+}
