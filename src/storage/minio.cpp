@@ -182,3 +182,73 @@ drogon::Task<std::expected<MinioObject, MinioError>> Minio::request(Request oper
     }
     co_return std::unexpected(MinioError::Unavailable);
 }
+
+std::expected<MinioObject, MinioError> Minio::perform(const Request &operation) const
+{
+    if (!validMinioBucketName(operation.bucket) || !validObjectKey(operation.key) ||
+        operation.contentType.find_first_of("\r\n") != std::string::npos)
+    {
+        return std::unexpected(MinioError::Unavailable);
+    }
+
+    Download download{.maxBytes = operation.maxBytes, .bytes = {}};
+    Headers headers(nullptr, curl_slist_free_all);
+    const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(),
+                                                                   curl_easy_cleanup);
+    const auto url = objectUrl(config_, operation.bucket, operation.key);
+    if (!curl || url.empty() ||
+        curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str()) != CURLE_OK ||
+        curl_easy_setopt(curl.get(), CURLOPT_PROTOCOLS_STR, "http,https") != CURLE_OK ||
+        curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "*") != CURLE_OK ||
+        curl_easy_setopt(curl.get(), CURLOPT_USERNAME, config_.accessKey.c_str()) != CURLE_OK ||
+        curl_easy_setopt(curl.get(), CURLOPT_PASSWORD, config_.secretKey.c_str()) != CURLE_OK ||
+        curl_easy_setopt(curl.get(), CURLOPT_AWS_SIGV4, "aws:amz:us-east-1:s3") != CURLE_OK ||
+        curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT_MS, kConnectTimeoutMs) != CURLE_OK ||
+        curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, kRequestTimeoutMs) != CURLE_OK ||
+        curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L) != CURLE_OK ||
+        curl_easy_setopt(curl.get(), CURLOPT_FAILONERROR, 1L) != CURLE_OK ||
+        curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, receive) != CURLE_OK ||
+        curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &download) != CURLE_OK)
+    {
+        LOG_ERROR << "MinIO: не удалось настроить запрос";
+        return std::unexpected(MinioError::Unavailable);
+    }
+
+    if (operation.method == Method::Put &&
+        (!addHeader(headers, "Content-Type: " + operation.contentType) ||
+         !addHeader(headers, "x-amz-content-sha256: " + tokenHash(operation.body)) ||
+         curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get()) != CURLE_OK ||
+         curl_easy_setopt(curl.get(), CURLOPT_CUSTOMREQUEST, "PUT") != CURLE_OK ||
+         curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDSIZE_LARGE,
+                          static_cast<curl_off_t>(operation.body.size())) != CURLE_OK ||
+         curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, operation.body.data()) != CURLE_OK))
+    {
+        LOG_ERROR << "MinIO: не удалось настроить PUT";
+        return std::unexpected(MinioError::Unavailable);
+    }
+    if (operation.method == Method::Delete &&
+        curl_easy_setopt(curl.get(), CURLOPT_CUSTOMREQUEST, "DELETE") != CURLE_OK)
+    {
+        LOG_ERROR << "MinIO: не удалось настроить DELETE";
+        return std::unexpected(MinioError::Unavailable);
+    }
+
+    const auto code = curl_easy_perform(curl.get());
+    long status = 0;
+    curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status);
+    if (operation.method == Method::Get && code == CURLE_HTTP_RETURNED_ERROR &&
+        status == kNotFoundStatus)
+    {
+        return std::unexpected(MinioError::NotFound);
+    }
+    if (code != CURLE_OK || status < kFirstSuccessStatus || status >= kFirstRedirectStatus)
+    {
+        LOG_WARN << "MinIO: HTTP " << status << ", libcurl " << curl_easy_strerror(code);
+        return std::unexpected(MinioError::Unavailable);
+    }
+
+    char *mime = nullptr;
+    curl_easy_getinfo(curl.get(), CURLINFO_CONTENT_TYPE, &mime);
+    return MinioObject{.body = std::move(download.bytes),
+                       .contentType = mime == nullptr ? "" : mime};
+}
