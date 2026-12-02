@@ -118,3 +118,60 @@ HttpResponsePtr profilePhotoTooLarge()
     return errorResponse(k413RequestEntityTooLarge, "FILE_TOO_LARGE",
                          "Файл слишком большой. Максимальный размер — 5 МБ.", kFileField);
 }
+
+Task<HttpResponsePtr> putProfilePhotoHandler(orm::DbClientPtr db, HttpRequestPtr req,
+                                             ProfilePhotoSettings settings)
+{
+    const auto user = co_await requireSession(db, req);
+    if (!user)
+    {
+        co_return user.error();
+    }
+
+    const auto file = profilePhotoPart(req->getHeader("content-type"), req->body());
+    if (!file)
+    {
+        co_return file.error() == PhotoMultipartError::TooManyFiles
+            ? errorResponse(k400BadRequest, "TOO_MANY_FILES", "Загрузите только один файл",
+                            kFileField)
+            : validationError(ProfilePhotoError::Required);
+    }
+    const auto mime = checkProfilePhoto(*file);
+    if (!mime)
+    {
+        co_return validationError(mime.error());
+    }
+    if (!settings.storage)
+    {
+        LOG_WARN << "Фото профиля: MinIO не настроен";
+        co_return internalError();
+    }
+
+    const auto key = newToken();
+    co_await db->execSqlCoro(
+        "INSERT INTO profile_photo_cleanup (bucket, object_key, retry_at, pending_upload) "
+        "VALUES ($1, $2, now() + make_interval(mins => $3), true)",
+        settings.bucket, key, kUploadReservationMinutes);
+    const auto stored = co_await settings.storage->put(settings.bucket, key, std::string(*mime),
+                                                       std::string(*file));
+    if (!stored)
+    {
+        co_return internalError();
+    }
+    if (!co_await setPhotoKey(db, user->userId, settings.bucket, key))
+    {
+        // Если резервацию уже успели обработать до завершения PUT, удаление могло
+        // опередить запись в MinIO. Без публикации ключ безопасно поставить в очередь снова.
+        co_await db->execSqlCoro(
+            "INSERT INTO profile_photo_cleanup (bucket, object_key) VALUES ($1, $2) "
+            "ON CONFLICT (bucket, object_key) DO UPDATE "
+            "SET retry_at = clock_timestamp(), pending_upload = false",
+            settings.bucket, key);
+        LOG_WARN << "Фото профиля: резервация не опубликована для пользователя " << user->userId;
+        co_return internalError();
+    }
+
+    Json::Value body(Json::objectValue);
+    body["avatar_url"] = profilePhotoUrl(settings.apiUrl, key);
+    co_return privateResponse(HttpResponse::newHttpJsonResponse(body));
+}
