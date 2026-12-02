@@ -2,6 +2,7 @@
 
 #include "auth/session.hpp"
 #include "error_response.hpp"
+#include "profile_photo.hpp"
 
 #include <json/value.h>
 #include <trantor/utils/Logger.h>
@@ -9,7 +10,8 @@
 #include <string>
 
 drogon::Task<drogon::HttpResponsePtr> userProfileHandler(drogon::orm::DbClientPtr db,
-                                                         drogon::HttpRequestPtr req)
+                                                         drogon::HttpRequestPtr req,
+                                                         std::string apiUrl)
 {
     const auto user = co_await requireSession(db, req);
     if (!user)
@@ -19,7 +21,7 @@ drogon::Task<drogon::HttpResponsePtr> userProfileHandler(drogon::orm::DbClientPt
 
     const auto result = co_await db->execSqlCoro(
         R"sql(
-        SELECT u.username, u.birth_year,
+        SELECT u.username, u.birth_year, u.avatar_key,
                to_char(u.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS registered_at,
                (SELECT count(*) FROM user_movie_lists
                 WHERE user_id = u.user_id AND list_type = 'watched') AS watched_count,
@@ -44,6 +46,10 @@ drogon::Task<drogon::HttpResponsePtr> userProfileHandler(drogon::orm::DbClientPt
     body["username"] = row["username"].as<std::string>();
     body["birth_year"] = row["birth_year"].as<int>();
     body["registered_at"] = row["registered_at"].as<std::string>();
+    if (const auto key = row["avatar_key"].as<std::string>(); !key.empty())
+    {
+        body["avatar_url"] = profilePhotoUrl(apiUrl, key);
+    }
     auto &stats = body["stats"];
     stats["watched_count"] = row["watched_count"].as<Json::Int64>();
     stats["ratings_count"] = row["ratings_count"].as<Json::Int64>();
