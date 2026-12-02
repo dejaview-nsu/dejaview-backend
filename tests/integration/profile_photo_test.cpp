@@ -84,6 +84,65 @@ class ProfilePhotoTest : public DbTest
         return run(
             getSessionHandler(db, request(Get, "/api/v1/auth/session", {}, cookies), kApiUrl));
     }
+
+    std::shared_ptr<Minio> fakeStorage()
+    {
+        return std::make_shared<Minio>(MinioConfig{fakeUrl, "test-access", "test-secret"});
+    }
+
+    bool useLocalMinio()
+    {
+        const char *endpoint = std::getenv("TEST_MINIO_ENDPOINT");
+        if (!endpoint)
+        {
+            return false;
+        }
+        settings.storage =
+            std::make_shared<Minio>(MinioConfig{endpoint, "profile-test", "profile-test-local"});
+        return true;
+    }
+
     ProfilePhotoSettings settings;
 };
 }  // namespace
+
+TEST_F(ProfilePhotoTest, RequiresSessionBeforeReadingOrMutatingPhoto)
+{
+    const auto expired = signIn("visitor");
+    db->execSqlSync(
+        "UPDATE sessions SET created_at = now() - interval '2 hours', "
+        "expires_at = now() - interval '1 hour'");
+
+    for (const auto &response : {put("", {}), get({}), remove({})})
+    {
+        EXPECT_EQ(response->statusCode(), k401Unauthorized);
+        EXPECT_EQ(body(response)["code"], "SESSION_REQUIRED");
+    }
+    for (const auto &response : {put("", expired), get(expired), remove(expired)})
+    {
+        EXPECT_EQ(response->statusCode(), k401Unauthorized);
+        EXPECT_EQ(body(response)["code"], "SESSION_EXPIRED");
+    }
+}
+
+TEST_F(ProfilePhotoTest, RejectsInvalidMultipartAndWrongFileField)
+{
+    const auto cookies = signIn("viewer");
+    const auto invalid = run(putProfilePhotoHandler(
+        db, request(Put, kPath, Json::Value(Json::objectValue), cookies), settings));
+    auto emptyBoundary = request(Put, kPath, {}, cookies);
+    emptyBoundary->addHeader("Content-Type", "multipart/form-data; boundary=");
+    emptyBoundary->setBody("malformed");
+    const auto invalidBoundary = run(putProfilePhotoHandler(db, emptyBoundary, settings));
+    for (const auto &response :
+         {invalid, invalidBoundary, put("", cookies), put(filePart("", "file"), cookies),
+          put(filePart("data", "other"), cookies)})
+    {
+        EXPECT_EQ(response->statusCode(), k400BadRequest);
+        EXPECT_EQ(body(response)["code"], "FILE_REQUIRED");
+        EXPECT_EQ(body(response)["field"], "file");
+    }
+    const auto response = put(filePart("first") + filePart("second"), cookies);
+    EXPECT_EQ(response->statusCode(), k400BadRequest);
+    EXPECT_EQ(body(response)["code"], "TOO_MANY_FILES");
+}
