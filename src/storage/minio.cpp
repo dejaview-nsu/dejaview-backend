@@ -121,3 +121,64 @@ Minio::Minio(MinioConfig config) : config_(std::move(config))
     }
     workers_.start();
 }
+
+drogon::Task<std::expected<void, MinioError>> Minio::put(std::string bucket, std::string key,
+                                                         std::string contentType, std::string body)
+{
+    auto operation = Request{.method = Method::Put,
+                             .bucket = std::move(bucket),
+                             .key = std::move(key),
+                             .maxBytes = kMaxWriteReplyBytes,
+                             .contentType = std::move(contentType),
+                             .body = std::move(body)};
+    const auto result = co_await request(std::move(operation));
+    co_return result.transform([](const MinioObject &) {});
+}
+
+drogon::Task<std::expected<MinioObject, MinioError>> Minio::get(std::string bucket, std::string key,
+                                                                std::size_t maxBytes)
+{
+    return request({.method = Method::Get,
+                    .bucket = std::move(bucket),
+                    .key = std::move(key),
+                    .maxBytes = maxBytes,
+                    .contentType = {},
+                    .body = {}});
+}
+
+drogon::Task<std::expected<void, MinioError>> Minio::erase(std::string bucket, std::string key)
+{
+    auto operation = Request{.method = Method::Delete,
+                             .bucket = std::move(bucket),
+                             .key = std::move(key),
+                             .maxBytes = kMaxWriteReplyBytes,
+                             .contentType = {},
+                             .body = {}};
+    const auto result = co_await request(std::move(operation));
+    co_return result.transform([](const MinioObject &) {});
+}
+
+drogon::Task<std::expected<MinioObject, MinioError>> Minio::request(Request operation)
+{
+    for (std::size_t index = 0; index < busy_.size(); ++index)
+    {
+        if (busy_[index].test_and_set(std::memory_order_acquire))
+        {
+            continue;
+        }
+        const auto release = [](std::atomic_flag *slot) { slot->clear(std::memory_order_release); };
+        const std::unique_ptr<std::atomic_flag, decltype(release)> slot(&busy_[index], release);
+        auto *origin = trantor::EventLoop::getEventLoopOfCurrentThread();
+        if (origin == nullptr)
+        {
+            // Фоновый вызов уже вне event loop. Лимит общий с запросами HTTP.
+            co_return perform(operation);
+        }
+        std::expected<MinioObject, MinioError> result;
+        // Callback работает с кадром корутины, которую queueInLoopCoro возобновляет после него.
+        co_await drogon::queueInLoopCoro(
+            workers_.getLoop(index), [&] { result = perform(operation); }, origin);
+        co_return std::move(result);
+    }
+    co_return std::unexpected(MinioError::Unavailable);
+}
