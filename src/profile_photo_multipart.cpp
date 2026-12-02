@@ -218,4 +218,38 @@ std::optional<Disposition> partDisposition(std::string_view headers)
     }
     return result;
 }
+
+struct Delimiter
+{
+    std::size_t offset;
+    std::size_t nextPart;
+    bool final;
+};
+
+std::optional<Delimiter> findDelimiter(std::string_view body, std::string_view marker,
+                                       std::size_t start)
+{
+    for (auto pos = body.find(marker, start); pos != std::string_view::npos;
+         pos = body.find(marker, pos + marker.size()))
+    {
+        if (pos != 0 && !body.substr(0, pos).ends_with(kLineEnd))
+        {
+            continue;
+        }
+        auto after = body.substr(pos + marker.size());
+        const bool final = after.starts_with(kBoundaryDashes);
+        if (final)
+        {
+            after.remove_prefix(kBoundaryDashes.size());
+        }
+        after.remove_prefix(std::min(after.find_first_not_of(" \t"), after.size()));
+        if (after.starts_with(kLineEnd) || (final && after.empty()))
+        {
+            const auto nextPart =
+                body.size() - after.size() + (after.empty() ? 0 : kLineEnd.size());
+            return Delimiter{pos, nextPart, final};
+        }
+    }
+    return std::nullopt;
+}
 }  // namespace
