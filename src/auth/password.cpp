@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 using namespace drogon;
 
@@ -96,7 +97,7 @@ Task<HttpResponsePtr> checkPasswordResetHandler(orm::DbClientPtr db, HttpRequest
 }
 
 Task<HttpResponsePtr> completePasswordResetHandler(orm::DbClientPtr db, std::string appUrl,
-                                                   HttpRequestPtr req)
+                                                   HttpRequestPtr req, std::string apiUrl)
 {
     const Json::Value *json = jsonBody(req);
     if (!json)
@@ -149,7 +150,7 @@ Task<HttpResponsePtr> completePasswordResetHandler(orm::DbClientPtr db, std::str
     details["method"] = "password_reset";
     co_await logSecurityEvent(db, "password_change", userId, req, details);
     co_await logSecurityEvent(db, "login_success", userId, req, details);
-    co_return co_await startSession(db, req, userId);
+    co_return co_await startSession(db, req, userId, k200OK, std::move(apiUrl));
 }
 
 Task<HttpResponsePtr> changePasswordHandler(orm::DbClientPtr db, std::string appUrl,
