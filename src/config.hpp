@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
 // Почтовый сервер для писем из email_outbox. Учётные данные - только из окружения (#17826).
@@ -44,6 +45,13 @@ struct MlConfig
     std::chrono::milliseconds openFor{30'000};
 };
 
+struct MinioConfig
+{
+    std::string endpoint;
+    std::string accessKey;
+    std::string secretKey;
+};
+
 struct Config
 {
     std::uint16_t port;
@@ -66,6 +74,8 @@ struct Config
     MlConfig ml;
     std::string tmdbAccessToken;
     std::string mediaBaseUrl;
+    std::optional<MinioConfig> minio;
+    std::string profilePhotoBucket;
 };
 
 // Читает настройки из переменных окружения. При некорректном значении бросает std::runtime_error.
