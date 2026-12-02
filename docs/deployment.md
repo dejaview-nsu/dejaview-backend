@@ -18,10 +18,13 @@
 - [ ] `OIDC_YANDEX_*`, `OIDC_GOOGLE_*`, `OIDC_VK_CLIENT_ID` - для каждого включённого провайдера.
 - [ ] `TMDB_ACCESS_TOKEN` - без него карточка фильма не из каталога отвечает 503 (в логе при старте
       `WARN TMDB_ACCESS_TOKEN не задан`).
+- [ ] `MINIO_ENDPOINT`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` - для фото профиля. Проверить,
+      что `minio-init` создал приватный бакет `MINIO_PROFILE_BUCKET` (по умолчанию
+      `profile-photos`).
 - [ ] Секреты - только в секретах сервера: не в git, не в образе, не во frontend.
 
 `dejaview-infra/compose.yaml` пока не передаёт backend `APP_URL`, `SMTP_URL` и `SMTP_FROM`: без них
-backend не стартует. `MINIO_*` и `INFERENCE_URL` оттуда backend пока не читает.
+backend не стартует. `INFERENCE_URL` оттуда backend пока не читает.
 
 ## nginx и домен
 
@@ -32,6 +35,12 @@ backend не стартует. `MINIO_*` и `INFERENCE_URL` оттуда backend
       по нему backend пишет IP в журнал безопасности и передаёт SmartCaptcha.
 - [ ] Лимит 100 запросов в минуту на пользователя, ответ 429 (#17094 п. 3.4) - по контракту
       делает nginx.
+- [ ] Для `/api/v1/users/me/avatar` лимит nginx на HTTP-тело позволяет отправить файл размером
+      5 МиБ с multipart-заголовками, например `client_max_body_size 6m`. При превышении лимита
+      nginx возвращает 413 с JSON `Error` (`code: FILE_TOO_LARGE`, `field: file`,
+      `message: Файл слишком большой. Максимальный размер — 5 МБ.`). Запросы в пределах лимита
+      nginx проверяются backend по размеру файла. Скачивание проксируется с cookie
+      `dv_session` и ответом `Cache-Control: no-store`.
 
 ## Провайдеры и внешние сервисы
 
