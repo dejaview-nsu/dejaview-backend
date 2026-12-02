@@ -5,5 +5,8 @@
 #include <drogon/orm/DbClient.h>
 #include <drogon/utils/coroutine.h>
 
+#include <string>
+
 drogon::Task<drogon::HttpResponsePtr> userProfileHandler(drogon::orm::DbClientPtr db,
-                                                         drogon::HttpRequestPtr req);
+                                                         drogon::HttpRequestPtr req,
+                                                         std::string apiUrl = {});

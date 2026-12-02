@@ -25,7 +25,8 @@ drogon::Task<drogon::HttpResponsePtr> checkPasswordResetHandler(drogon::orm::DbC
 // пользователя завершены, создана новая (SessionCreated), в очереди письмо о смене пароля.
 drogon::Task<drogon::HttpResponsePtr> completePasswordResetHandler(drogon::orm::DbClientPtr db,
                                                                    std::string appUrl,
-                                                                   drogon::HttpRequestPtr req);
+                                                                   drogon::HttpRequestPtr req,
+                                                                   std::string apiUrl = {});
 
 // PUT /users/me/password (#17150 п. 3): смена пароля с проверкой текущего, а у учётной записи без
 // пароля (OIDC) - первый пароль. Успех - 204, сессии, кроме текущей, завершены, письмо в очереди.

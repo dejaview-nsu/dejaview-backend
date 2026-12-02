@@ -18,7 +18,8 @@ drogon::Task<drogon::HttpResponsePtr> registerHandler(drogon::orm::DbClientPtr d
 
 // POST /auth/confirm-email: по токену из ссылки статус «Активна» и новая сессия (#17148 п. 2.5).
 drogon::Task<drogon::HttpResponsePtr> confirmEmailHandler(drogon::orm::DbClientPtr db,
-                                                          drogon::HttpRequestPtr req);
+                                                          drogon::HttpRequestPtr req,
+                                                          std::string apiUrl = {});
 
 // POST /auth/resend-confirmation: новая ссылка взамен старой, не чаще раза в 60 с.
 drogon::Task<drogon::HttpResponsePtr> resendConfirmationHandler(drogon::orm::DbClientPtr db,

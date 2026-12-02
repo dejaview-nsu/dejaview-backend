@@ -70,7 +70,9 @@ docker compose up --build
 | `ML_FAILURES_TO_OPEN`, `ML_OPEN_FOR_MS` | нет | `5`, `30000` | сколько сбоев ML подряд отключают вызовы и на сколько (backend-ml.md, разд. 5) |
 | `TMDB_ACCESS_TOKEN` | в продакшене | - | Read Access Token TMDB API (themoviedb.org → Settings → API); не задан - карточка фильма, которого нет в `movies`, отвечает 503 |
 | `MEDIA_BASE_URL` | для зеркала | `https://image.tmdb.org/t/p` | публичный HTTP(S)-адрес изображений, например `https://dev.example.org/media`. Бэкенд добавляет `/w500` для постеров и `/w185` для фото актёров |
-| `API_URL` | нет | `APP_URL` | публичный адрес backend для redirect_uri OIDC: `{API_URL}/api/v1/auth/oidc/<провайдер>/callback` |
+| `MINIO_ENDPOINT`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` | для фото профиля | - | внутренний адрес MinIO и учётные данные, задаются вместе. В сети Compose адрес `minio:9000`. Для TLS укажите схему `https://` |
+| `MINIO_PROFILE_BUCKET` | нет | `profile-photos` | имя приватного бакета фото профиля, который создаёт `minio-init` в `dejaview-infra` |
+| `API_URL` | нет | `APP_URL` | публичный адрес backend для ссылок на фото профиля и redirect_uri OIDC `{API_URL}/api/v1/auth/oidc/<провайдер>/callback` |
 | `OIDC_YANDEX_CLIENT_ID`, `OIDC_YANDEX_CLIENT_SECRET` | нет | - | приложение на oauth.yandex.ru; не заданы - вход через Яндекс выключен |
 | `OIDC_GOOGLE_CLIENT_ID`, `OIDC_GOOGLE_CLIENT_SECRET` | нет | - | клиент Web application в console.cloud.google.com; не заданы - вход через Google выключен |
 | `OIDC_VK_CLIENT_ID` | нет | - | ID приложения в кабинете VK ID; не задан - вход через VK выключен |

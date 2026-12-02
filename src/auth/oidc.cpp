@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <format>
 #include <optional>
+#include <utility>
 
 using namespace drogon;
 
@@ -472,7 +473,8 @@ Task<HttpResponsePtr> oidcPendingHandler(orm::DbClientPtr db, HttpRequestPtr req
     co_return HttpResponse::newHttpJsonResponse(body);
 }
 
-Task<HttpResponsePtr> oidcCompleteHandler(orm::DbClientPtr db, HttpRequestPtr req)
+Task<HttpResponsePtr> oidcCompleteHandler(orm::DbClientPtr db, HttpRequestPtr req,
+                                          std::string apiUrl)
 {
     const std::string cookie = req->getCookie("dv_oidc");
     if (cookie.empty())
@@ -543,7 +545,7 @@ Task<HttpResponsePtr> oidcCompleteHandler(orm::DbClientPtr db, HttpRequestPtr re
 
     const auto userId = (*created)[0]["user_id"].as<std::int64_t>();
     co_await logSecurityEvent(db, "login_success", userId, req, oidcDetails(provider));
-    auto response = co_await startSession(db, req, userId, k201Created);
+    auto response = co_await startSession(db, req, userId, k201Created, std::move(apiUrl));
     response->addCookie(clearOidcCookie());
     co_return response;
 }

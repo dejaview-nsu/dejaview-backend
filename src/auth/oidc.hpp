@@ -60,7 +60,8 @@ drogon::Task<drogon::HttpResponsePtr> oidcPendingHandler(drogon::orm::DbClientPt
 
 // POST /auth/oidc/complete: учётная запись «Активна», провайдер привязан, сессия.
 drogon::Task<drogon::HttpResponsePtr> oidcCompleteHandler(drogon::orm::DbClientPtr db,
-                                                          drogon::HttpRequestPtr req);
+                                                          drogon::HttpRequestPtr req,
+                                                          std::string apiUrl = {});
 
 // После входа с паролем (POST /auth/login): если есть dv_oidc с исходом link_required и вход
 // выполнен в ту самую учётную запись, провайдер привязывается к ней (#17148 п. 3.2 шаг 7). Вход в

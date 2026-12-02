@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 using namespace drogon;
 
@@ -67,7 +68,8 @@ constexpr const char *kLockSecondsSql =
     "greatest(ceil(extract(epoch FROM locked_until - now())), 0)::int AS lock_seconds";
 }  // namespace
 
-Task<HttpResponsePtr> loginHandler(orm::DbClientPtr db, CaptchaSettings captcha, HttpRequestPtr req)
+Task<HttpResponsePtr> loginHandler(orm::DbClientPtr db, CaptchaSettings captcha, HttpRequestPtr req,
+                                   std::string apiUrl)
 {
     const Json::Value *json = jsonBody(req);
     if (!json)
@@ -206,7 +208,7 @@ Task<HttpResponsePtr> loginHandler(orm::DbClientPtr db, CaptchaSettings captcha,
     Json::Value details;
     details["method"] = "password";
     co_await logSecurityEvent(db, "login_success", userId, req, details);
-    auto response = co_await startSession(db, req, userId);
+    auto response = co_await startSession(db, req, userId, k200OK, std::move(apiUrl));
     // Вход после исхода OIDC link_required: привязать провайдера (#17148 п. 3.2 шаг 7)
     co_await finishOidcLink(db, req, userId, response);
     co_return response;

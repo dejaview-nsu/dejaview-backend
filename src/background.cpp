@@ -1,6 +1,7 @@
 #include "background.hpp"
 
 #include "email/outbox.hpp"
+#include "profile_photo.hpp"
 
 #include <curl/curl.h>
 #include <drogon/drogon.h>
@@ -8,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <utility>
 
 using namespace drogon;
 using namespace std::chrono_literals;
@@ -30,19 +32,31 @@ void deleteExpired(const orm::DbClientPtr &db)
         "SELECT 1");
 }
 
-std::jthread startBackgroundJobs(orm::DbClientPtr db, SmtpConfig smtp)
+std::jthread startBackgroundJobs(orm::DbClientPtr db, SmtpConfig smtp,
+                                 std::shared_ptr<Minio> storage)
 {
     // libcurl инициализируется один раз до запуска потоков, которые им пользуются
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
     return std::jthread(
-        [db, smtp](std::stop_token stop)
+        [db, smtp, storage = std::move(storage)](std::stop_token stop)
         {
             std::mutex mutex;
             std::condition_variable_any wakeUp;
             auto lastCleanup = std::chrono::steady_clock::time_point{};  // первая - сразу
             while (!stop.stop_requested())
             {
+                if (storage)
+                {
+                    try
+                    {
+                        processProfilePhotoCleanup(db, *storage);
+                    }
+                    catch (const std::exception &e)
+                    {
+                        LOG_ERROR << "очистка фото профиля: " << e.what();
+                    }
+                }
                 // Ошибка (БД недоступна, сбой SQL) не останавливает поток: повтор на следующем
                 // круге
                 try

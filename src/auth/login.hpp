@@ -14,4 +14,5 @@
 // Порядок проверок и ответы - описание операции в api/openapi.yaml.
 drogon::Task<drogon::HttpResponsePtr> loginHandler(drogon::orm::DbClientPtr db,
                                                    CaptchaSettings captcha,
-                                                   drogon::HttpRequestPtr req);
+                                                   drogon::HttpRequestPtr req,
+                                                   std::string apiUrl = {});

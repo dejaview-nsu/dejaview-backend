@@ -10,14 +10,19 @@
 #include "lists.hpp"
 #include "movies/card.hpp"
 #include "profile.hpp"
+#include "profile_photo.hpp"
 #include "ratings.hpp"
 #include "reviews.hpp"
 #include "search/search.hpp"
+#include "storage/minio.hpp"
 
 #include <drogon/drogon.h>
 
 #include <cstdio>
 #include <exception>
+#include <memory>
+#include <string>
+#include <utility>
 
 using namespace drogon;
 
@@ -58,8 +63,13 @@ int main()
                  << "/api/v1/auth/oidc/<провайдер>/callback";
     }
 
-    // Письма из очереди и очистка устаревшего
-    const auto backgroundJobs = startBackgroundJobs(db, config.smtp);
+    const ProfilePhotoSettings profilePhoto{
+        .storage = config.minio ? std::make_shared<Minio>(std::move(*config.minio)) : nullptr,
+        .bucket = config.profilePhotoBucket,
+        .apiUrl = config.apiUrl};
+
+    // Письма из очереди, удаление фотографий и очистка устаревшего
+    const auto backgroundJobs = startBackgroundJobs(db, config.smtp, profilePhoto.storage);
 
     // Лимит ML и выключатель - на экземпляр, общие для обоих маршрутов поиска
     const auto ml = std::make_shared<MlService>(config.ml);
@@ -114,17 +124,28 @@ int main()
                     });
             })
         .registerPostHandlingAdvice(clearStaleSessionCookie)
-        .setCustomErrorHandler([](HttpStatusCode status) { return frameworkError(status); })
+        .setCustomErrorHandler(
+            [](HttpStatusCode status, const HttpRequestPtr &req)
+            {
+                if (status == k413RequestEntityTooLarge && req && req->method() == Put &&
+                    req->path() == kProfilePhotoPath)
+                {
+                    return profilePhotoTooLarge();
+                }
+                return frameworkError(status);
+            })
         .registerHandler("/health", [db](HttpRequestPtr) { return healthHandler(db); }, {Get})
-        .registerHandler("/api/v1/auth/session",
-                         [db](HttpRequestPtr req) { return getSessionHandler(db, req); }, {Get})
+        .registerHandler("/api/v1/auth/session", [db, apiUrl = config.apiUrl](HttpRequestPtr req)
+                         { return getSessionHandler(db, req, apiUrl); }, {Get})
         .registerHandler("/api/v1/auth/register", [db, appUrl = config.appUrl](HttpRequestPtr req)
                          { return registerHandler(db, appUrl, req); }, {Post})
         .registerHandler("/api/v1/auth/confirm-email",
-                         [db](HttpRequestPtr req) { return confirmEmailHandler(db, req); }, {Post})
+                         [db, apiUrl = config.apiUrl](HttpRequestPtr req)
+                         { return confirmEmailHandler(db, req, apiUrl); }, {Post})
         .registerHandler("/api/v1/auth/login",
-                         [db, captcha = CaptchaSettings{.serverKey = config.smartCaptchaServerKey}](
-                             HttpRequestPtr req) { return loginHandler(db, captcha, req); },
+                         [db, captcha = CaptchaSettings{.serverKey = config.smartCaptchaServerKey},
+                          apiUrl = config.apiUrl](HttpRequestPtr req)
+                         { return loginHandler(db, captcha, req, apiUrl); },
                          {Post})
         .registerHandler("/api/v1/auth/logout",
                          [db](HttpRequestPtr req) { return logoutHandler(db, req); }, {Post})
@@ -140,17 +161,24 @@ int main()
         .registerHandler("/api/v1/auth/oidc/pending",
                          [db](HttpRequestPtr req) { return oidcPendingHandler(db, req); }, {Get})
         .registerHandler("/api/v1/auth/oidc/complete",
-                         [db](HttpRequestPtr req) { return oidcCompleteHandler(db, req); }, {Post})
+                         [db, apiUrl = config.apiUrl](HttpRequestPtr req)
+                         { return oidcCompleteHandler(db, req, apiUrl); }, {Post})
         .registerHandler("/api/v1/auth/password-reset/request",
                          [db, appUrl = config.appUrl](HttpRequestPtr req)
                          { return requestPasswordResetHandler(db, appUrl, req); }, {Post})
         .registerHandler("/api/v1/auth/password-reset/check", [db](HttpRequestPtr req)
                          { return checkPasswordResetHandler(db, req); }, {Post})
         .registerHandler("/api/v1/auth/password-reset/complete",
-                         [db, appUrl = config.appUrl](HttpRequestPtr req)
-                         { return completePasswordResetHandler(db, appUrl, req); }, {Post})
-        .registerHandler("/api/v1/users/me",
-                         [db](HttpRequestPtr req) { return userProfileHandler(db, req); }, {Get})
+                         [db, appUrl = config.appUrl, apiUrl = config.apiUrl](HttpRequestPtr req)
+                         { return completePasswordResetHandler(db, appUrl, req, apiUrl); }, {Post})
+        .registerHandler("/api/v1/users/me", [db, apiUrl = config.apiUrl](HttpRequestPtr req)
+                         { return userProfileHandler(db, req, apiUrl); }, {Get})
+        .registerHandler(std::string(kProfilePhotoPath), [db, profilePhoto](HttpRequestPtr req)
+                         { return putProfilePhotoHandler(db, req, profilePhoto); }, {Put})
+        .registerHandler(std::string(kProfilePhotoPath), [db, profilePhoto](HttpRequestPtr req)
+                         { return getProfilePhotoHandler(db, req, profilePhoto); }, {Get})
+        .registerHandler(std::string(kProfilePhotoPath), [db, profilePhoto](HttpRequestPtr req)
+                         { return deleteProfilePhotoHandler(db, req, profilePhoto); }, {Delete})
         .registerHandler("/api/v1/users/me/password",
                          [db, appUrl = config.appUrl](HttpRequestPtr req)
                          { return changePasswordHandler(db, appUrl, req); }, {Put})

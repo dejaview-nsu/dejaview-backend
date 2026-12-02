@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 using namespace drogon;
 
@@ -122,7 +123,8 @@ Task<HttpResponsePtr> registerHandler(orm::DbClientPtr db, std::string appUrl, H
     co_return confirmationSent(kResendSeconds, k201Created);
 }
 
-Task<HttpResponsePtr> confirmEmailHandler(orm::DbClientPtr db, HttpRequestPtr req)
+Task<HttpResponsePtr> confirmEmailHandler(orm::DbClientPtr db, HttpRequestPtr req,
+                                          std::string apiUrl)
 {
     const Json::Value *json = jsonBody(req);
     if (!json)
@@ -151,7 +153,7 @@ Task<HttpResponsePtr> confirmEmailHandler(orm::DbClientPtr db, HttpRequestPtr re
     Json::Value details;
     details["method"] = "email_confirm";
     co_await logSecurityEvent(db, "login_success", userId, req, details);
-    co_return co_await startSession(db, req, userId);
+    co_return co_await startSession(db, req, userId, k200OK, std::move(apiUrl));
 }
 
 Task<HttpResponsePtr> resendConfirmationHandler(orm::DbClientPtr db, std::string appUrl,
