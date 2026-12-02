@@ -142,4 +142,80 @@ std::optional<std::string> boundary(std::string_view mediaType)
     }
     return value;
 }
+
+struct Disposition
+{
+    std::string name;
+    bool hasFilename = false;
+};
+
+std::optional<Disposition> disposition(std::string_view value)
+{
+    Parameters params(value);
+    if (!equalsAscii(params.type, "form-data"))
+    {
+        return std::nullopt;
+    }
+    Disposition entry;
+    bool seenName = false;
+    while (!params.empty())
+    {
+        auto param = params.next();
+        if (!param)
+        {
+            return std::nullopt;
+        }
+        if (equalsAscii(param->name, "name"))
+        {
+            if (seenName)
+            {
+                return std::nullopt;
+            }
+            seenName = true;
+            entry.name = std::move(param->value);
+        }
+        else if (equalsAscii(param->name, "filename"))
+        {
+            if (entry.hasFilename)
+            {
+                return std::nullopt;
+            }
+            entry.hasFilename = true;
+        }
+    }
+    if (entry.name.empty())
+    {
+        return std::nullopt;
+    }
+    return entry;
+}
+
+std::optional<Disposition> partDisposition(std::string_view headers)
+{
+    std::optional<Disposition> result;
+    while (!headers.empty())
+    {
+        const auto end = std::min(headers.find(kLineEnd), headers.size());
+        const auto line = headers.substr(0, end);
+        const auto colon = line.find(':');
+        if (colon == std::string_view::npos)
+        {
+            return std::nullopt;
+        }
+        if (equalsAscii(trim(line.substr(0, colon)), "content-disposition"))
+        {
+            if (result)
+            {
+                return std::nullopt;
+            }
+            result = disposition(line.substr(colon + 1));
+            if (!result)
+            {
+                return std::nullopt;
+            }
+        }
+        headers.remove_prefix(std::min(end + kLineEnd.size(), headers.size()));
+    }
+    return result;
+}
 }  // namespace
