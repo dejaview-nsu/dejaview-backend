@@ -102,6 +102,7 @@ add_executable(dejaview-tests
     tests/lists_test.cpp
     tests/movies/card_test.cpp
     tests/movies/tmdb_movie_test.cpp
+    tests/profile_photo_validation_test.cpp
     tests/reviews_test.cpp
     tests/auth/crypto_test.cpp
     tests/auth/login_rules_test.cpp
