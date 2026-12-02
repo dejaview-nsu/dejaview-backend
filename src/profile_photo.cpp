@@ -233,3 +233,40 @@ Task<HttpResponsePtr> deleteProfilePhotoHandler(orm::DbClientPtr db, HttpRequest
     }
     co_return HttpResponse::newHttpResponse(k204NoContent, CT_NONE);
 }
+
+void processProfilePhotoCleanup(const orm::DbClientPtr &db, Minio &storage)
+{
+    for (int i = 0; i < kCleanupBatchSize; ++i)
+    {
+        // Продлённый таймер - аренда удаления, а не резервация PUT. Одна строка
+        // одновременно обрабатывается одним экземпляром backend.
+        const auto jobs = db->execSqlSync(R"sql(
+            WITH next_job AS (
+                SELECT bucket, object_key FROM profile_photo_cleanup
+                WHERE retry_at <= now()
+                ORDER BY retry_at LIMIT 1 FOR UPDATE SKIP LOCKED
+            )
+            UPDATE profile_photo_cleanup c
+            SET retry_at = clock_timestamp() + make_interval(mins => $1), pending_upload = false
+            FROM next_job n WHERE c.bucket = n.bucket AND c.object_key = n.object_key
+            RETURNING c.bucket, c.object_key, c.retry_at
+            )sql",
+                                          kCleanupRetryMinutes);
+        if (jobs.empty())
+        {
+            return;
+        }
+        const auto bucket = jobs[0]["bucket"].as<std::string>();
+        const auto key = jobs[0]["object_key"].as<std::string>();
+        if (!sync_wait(storage.erase(bucket, key)))
+        {
+            return;
+        }
+        // Если PUT успел дописать объект после этой попытки удаления, новая задача уже
+        // получила другой retry_at. Убираем только запись, которая принадлежит этой попытке.
+        db->execSqlSync(
+            "DELETE FROM profile_photo_cleanup "
+            "WHERE bucket = $1 AND object_key = $2 AND retry_at = $3",
+            bucket, key, jobs[0]["retry_at"].as<std::string>());
+    }
+}
