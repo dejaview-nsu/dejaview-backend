@@ -70,7 +70,8 @@ add_library(dejaview-core STATIC
     src/search/mp4_tracks.cpp
     src/search/query.cpp
     src/search/rules.cpp
-    src/search/search.cpp)
+    src/search/search.cpp
+    src/storage/minio.cpp)
 target_compile_features(dejaview-core PUBLIC cxx_std_23)
 target_include_directories(dejaview-core PUBLIC src)
 target_link_libraries(dejaview-core PUBLIC Drogon::Drogon libsodium::libsodium CURL::libcurl

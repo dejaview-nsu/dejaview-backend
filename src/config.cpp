@@ -1,5 +1,7 @@
 #include "config.hpp"
 
+#include "storage/minio.hpp"
+
 #include <curl/curl.h>
 
 #include <charconv>
@@ -71,15 +73,9 @@ std::string readUrl(const char *name, std::string_view url)
 
 std::string readAppUrl() { return readUrl("APP_URL", env("APP_URL").value_or("")); }
 
-std::string readMediaBaseUrl()
+std::string readHttpBaseUrl(const char *name, std::string_view url)
 {
-    const auto url = env("MEDIA_BASE_URL").value_or("");
-    if (url.empty())
-    {
-        return "https://image.tmdb.org/t/p";
-    }
-
-    auto baseUrl = readUrl("MEDIA_BASE_URL", url);
+    auto baseUrl = readUrl(name, url);
     const auto hostAndPath = url.substr(url.find("://") + 3);
     const auto authority = hostAndPath.substr(0, hostAndPath.find('/'));
     const std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> parsed(curl_url(), curl_url_cleanup);
@@ -89,10 +85,56 @@ std::string readMediaBaseUrl()
             CURLUE_OK)
     {
         throw std::runtime_error(
-            "MEDIA_BASE_URL: ожидается корректный HTTP(S)-адрес без учётных данных, пробелов, "
-            "строки запроса и фрагмента");
+            std::format("{}: ожидается корректный HTTP(S)-адрес без учётных данных, пробелов, "
+                        "строки запроса и фрагмента",
+                        name));
     }
     return baseUrl;
+}
+
+std::string readMediaBaseUrl()
+{
+    const auto url = env("MEDIA_BASE_URL").value_or("");
+    return url.empty() ? "https://image.tmdb.org/t/p" : readHttpBaseUrl("MEDIA_BASE_URL", url);
+}
+
+std::optional<MinioConfig> readMinio()
+{
+    const auto endpoint = env("MINIO_ENDPOINT").value_or("");
+    const auto accessKey = env("MINIO_ROOT_USER").value_or("");
+    const auto secretKey = env("MINIO_ROOT_PASSWORD").value_or("");
+    if (endpoint.empty() && accessKey.empty() && secretKey.empty())
+    {
+        return std::nullopt;
+    }
+    if (endpoint.empty() || accessKey.empty() || secretKey.empty())
+    {
+        throw std::runtime_error(
+            "MINIO_ENDPOINT, MINIO_ROOT_USER и MINIO_ROOT_PASSWORD задаются вместе");
+    }
+    const auto url = readHttpBaseUrl("MINIO_ENDPOINT", endpoint.contains("://")
+                                                           ? std::string(endpoint)
+                                                           : "http://" + std::string(endpoint));
+    if (url.find('/', url.find("://") + 3) != std::string::npos)
+    {
+        throw std::runtime_error("MINIO_ENDPOINT: ожидается адрес хоста без пути");
+    }
+    return MinioConfig{
+        .endpoint = url, .accessKey = std::string(accessKey), .secretKey = std::string(secretKey)};
+}
+
+std::string readProfilePhotoBucket()
+{
+    const auto bucket = env("MINIO_PROFILE_BUCKET").value_or("");
+    if (bucket.empty())
+    {
+        return "profile-photos";
+    }
+    if (!validMinioBucketName(bucket))
+    {
+        throw std::runtime_error("MINIO_PROFILE_BUCKET: ожидается имя бакета MinIO");
+    }
+    return std::string(bucket);
 }
 
 SmtpConfig readSmtp()
@@ -183,5 +225,7 @@ Config loadConfig()
         .ml = readMl(),
         .tmdbAccessToken = std::string(env("TMDB_ACCESS_TOKEN").value_or("")),
         .mediaBaseUrl = readMediaBaseUrl(),
+        .minio = readMinio(),
+        .profilePhotoBucket = readProfilePhotoBucket(),
     };
 }
