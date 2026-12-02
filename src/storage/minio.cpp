@@ -75,4 +75,49 @@ std::string objectUrl(const MinioConfig &config, std::string_view bucket, std::s
     }
     return url;
 }
+
+bool validObjectKey(std::string_view key)
+{
+    // libcurl нормализует URL с SigV4, поэтому сегменты "." и ".." изменили бы ключ.
+    return !key.empty() && key.size() <= kMaxObjectKeyBytes &&
+           std::ranges::none_of(key | std::views::split('/'),
+                                [](const auto &part)
+                                {
+                                    const std::string_view segment(part);
+                                    return segment == "." || segment == "..";
+                                });
+}
+
+using Headers = std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)>;
+
+bool addHeader(Headers &headers, const std::string &line)
+{
+    auto *updated = curl_slist_append(headers.get(), line.c_str());
+    if (updated == nullptr)
+    {
+        return false;
+    }
+    headers.release();
+    headers.reset(updated);
+    return true;
+}
 }  // namespace
+
+bool validMinioBucketName(std::string_view bucket)
+{
+    return bucket.size() >= kMinBucketNameBytes && bucket.size() <= kMaxBucketNameBytes &&
+           !bucket.starts_with('.') && !bucket.ends_with('.') && !bucket.starts_with('-') &&
+           !bucket.ends_with('-') && !bucket.contains("..") &&
+           bucket.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-.") ==
+               std::string_view::npos;
+}
+
+Minio::Minio(MinioConfig config) : config_(std::move(config))
+{
+    static const auto curlInit = curl_global_init(CURL_GLOBAL_DEFAULT);
+    if (curlInit != CURLE_OK)
+    {
+        throw std::runtime_error("MinIO: не удалось инициализировать libcurl");
+    }
+    workers_.start();
+}
