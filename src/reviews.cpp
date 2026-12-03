@@ -24,6 +24,10 @@ namespace
 {
 constexpr std::int64_t kMovieReviewsPageSize = 10;
 constexpr std::int64_t kProfileReviewsPageSize = 24;  // #17030 п. 2.4.2
+constexpr int kLike = 1;
+constexpr int kDislike = -1;
+constexpr char kLikeName[] = "like";
+constexpr char kDislikeName[] = "dislike";
 
 constexpr char kReviewColumns[] =
     "r.review_id, u.username, "
@@ -202,6 +206,31 @@ HttpResponsePtr reviewNotOwner()
     return errorResponse(k403Forbidden, "REVIEW_NOT_OWNER",
                          "Отзыв доступен для изменения только автору");
 }
+
+std::optional<int> parseReaction(const HttpRequestPtr &req)
+{
+    const auto *json = req->contentType() == CT_APPLICATION_JSON ? jsonBody(req) : nullptr;
+    if (!json)
+    {
+        return std::nullopt;
+    }
+    const auto reaction = stringField(*json, "reaction");
+    if (reaction == kLikeName)
+    {
+        return kLike;
+    }
+    if (reaction == kDislikeName)
+    {
+        return kDislike;
+    }
+    return std::nullopt;
+}
+
+Json::Value reactionJson(const orm::Field &field)
+{
+    return field.isNull() ? Json::Value()
+                          : Json::Value(field.as<int>() == kLike ? kLikeName : kDislikeName);
+}
 }  // namespace
 
 std::expected<ReviewsQuery, std::string_view> parseReviewsQuery(std::string_view sort,
@@ -251,9 +280,13 @@ Task<HttpResponsePtr> movieReviewsHandler(orm::DbClientPtr db, HttpRequestPtr re
     // для has_more идут сверх лимита массива других отзывов.
     const auto rows =
         co_await db->execSqlCoro(std::string("SELECT ") + kReviewColumns +
-                                     ", coalesce(r.user_id = $2::bigint, false) AS is_own "
+                                     ", coalesce(r.user_id = $2::bigint, false) AS is_own, "
+                                     "own_reaction.reaction AS my_reaction "
                                      "FROM reviews r LEFT JOIN users u ON u.user_id = r.user_id " +
                                      kReactionCounts +
+                                     "LEFT JOIN review_reactions own_reaction ON "
+                                     "own_reaction.review_id = r.review_id AND "
+                                     "own_reaction.user_id = $2 "
                                      "WHERE r.movie_id = $1 AND ($5::boolean OR $2 IS NULL OR "
                                      "r.user_id IS DISTINCT FROM $2) "
                                      "ORDER BY " +
@@ -278,7 +311,12 @@ Task<HttpResponsePtr> movieReviewsHandler(orm::DbClientPtr db, HttpRequestPtr re
         }
         else
         {
-            reviews.append(reviewJson(row));
+            auto review = reviewJson(row);
+            if (user)
+            {
+                review["my_reaction"] = reactionJson(row["my_reaction"]);
+            }
+            reviews.append(std::move(review));
         }
     }
     body["reviews"] = std::move(reviews);
@@ -468,6 +506,56 @@ Task<HttpResponsePtr> deleteReviewHandler(orm::DbClientPtr db, HttpRequestPtr re
     if (rows[0]["review_id"].isNull())
     {
         co_return reviewNotOwner();
+    }
+    co_return HttpResponse::newHttpResponse(k204NoContent, CT_NONE);
+}
+
+Task<HttpResponsePtr> reviewReactionHandler(orm::DbClientPtr db, HttpRequestPtr req,
+                                            std::string reviewId)
+{
+    const auto user = co_await requireSession(db, req);
+    if (!user)
+    {
+        co_return user.error();
+    }
+    const auto id = parseMovieId(reviewId);
+    if (!id)
+    {
+        co_return reviewNotFound();
+    }
+    const bool isPut = req->method() == Put;
+    const auto reaction = isPut ? parseReaction(req) : std::nullopt;
+    if (isPut && !reaction)
+    {
+        co_return errorResponse(k400BadRequest, "INVALID_PARAMETER",
+                                "Реакция должна быть like или dislike", "reaction");
+    }
+
+    // FOR KEY SHARE защищает от удаления отзыва, пока меняется реакция. История берётся
+    // из RETURNING, поэтому повторная установка или повторное снятие без изменений её не пишут.
+    const auto rows = co_await db->execSqlCoro(
+        "WITH target AS (SELECT review_id, movie_id, user_id IS DISTINCT FROM $2::bigint "
+        "AS can_react FROM reviews WHERE review_id = $1 FOR KEY SHARE), "
+        "changed AS (INSERT INTO review_reactions (review_id, user_id, reaction) "
+        "SELECT review_id, $2, $3::integer FROM target WHERE can_react AND $3 IS NOT NULL "
+        "ON CONFLICT (review_id, user_id) DO UPDATE SET reaction = EXCLUDED.reaction "
+        "WHERE review_reactions.reaction <> EXCLUDED.reaction RETURNING review_id), "
+        "removed AS (DELETE FROM review_reactions rr USING target WHERE rr.review_id = "
+        "target.review_id AND rr.user_id = $2 AND target.can_react AND $3 IS NULL "
+        "RETURNING rr.review_id), "
+        "logged AS (INSERT INTO user_actions (user_id, action, movie_id) "
+        "SELECT $2, 'reaction_set', movie_id FROM target JOIN changed USING (review_id) "
+        "UNION ALL SELECT $2, 'reaction_remove', movie_id FROM target JOIN removed USING "
+        "(review_id)) SELECT can_react FROM target",
+        *id, user->userId, reaction);
+    if (rows.empty())
+    {
+        co_return reviewNotFound();
+    }
+    if (!rows[0]["can_react"].as<bool>())
+    {
+        co_return errorResponse(k403Forbidden, "REVIEW_REACTION_FORBIDDEN",
+                                "Нельзя менять реакцию на свой отзыв");
     }
     co_return HttpResponse::newHttpResponse(k204NoContent, CT_NONE);
 }
