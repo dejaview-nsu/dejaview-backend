@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <string_view>
+#include <utility>
 
 using namespace drogon;
 
@@ -15,6 +17,15 @@ class ProfileTest : public DbTest
     HttpResponsePtr profile(const std::map<std::string, std::string> &cookies = {})
     {
         return run(userProfileHandler(db, request(Get, "/api/v1/users/me", {}, cookies)));
+    }
+
+    HttpResponsePtr changeUsername(const std::string &username,
+                                   const std::map<std::string, std::string> &cookies)
+    {
+        Json::Value payload;
+        payload["username"] = username;
+        return run(
+            changeUsernameHandler(db, request(Put, "/api/v1/users/me/username", payload, cookies)));
     }
 
     std::int64_t createViewer()
@@ -129,4 +140,120 @@ TEST_F(ProfileTest, ReturnsGenericErrorIfAccountDisappearsAfterSessionResolution
     EXPECT_EQ(json["code"], "INTERNAL_ERROR");
     EXPECT_FALSE(json.isMember("username"));
     EXPECT_FALSE(json.isMember("stats"));
+}
+
+TEST_F(ProfileTest, SavesUsernameAndShowsItInProfileAndExistingSessions)
+{
+    const auto viewer = createViewer();
+    db->execSqlSync(
+        "INSERT INTO sessions (token_hash, user_id, expires_at) "
+        "VALUES (sha256('second-session'), $1, now() + interval '1 hour')",
+        viewer);
+
+    const auto response = changeUsername("Viewer_42", viewerCookie);
+    ASSERT_EQ(response->statusCode(), k204NoContent);
+    EXPECT_TRUE(response->body().empty());
+
+    const auto updated = profile(viewerCookie);
+    ASSERT_EQ(updated->statusCode(), k200OK);
+    EXPECT_EQ(body(updated)["username"], "Viewer_42");
+    const auto session = run(getSessionHandler(
+        db, request(Get, "/api/v1/auth/session", {}, {{"dv_session", "second-session"}})));
+    ASSERT_EQ(session->statusCode(), k200OK);
+    EXPECT_EQ(body(session)["user"]["username"], "Viewer_42");
+}
+
+TEST_F(ProfileTest, AcceptsSavingTheSameUsernameAndChangingOnlyItsCase)
+{
+    createViewer();
+    EXPECT_EQ(changeUsername("viewer", viewerCookie)->statusCode(), k204NoContent);
+    EXPECT_EQ(changeUsername("VIEWER", viewerCookie)->statusCode(), k204NoContent);
+    EXPECT_EQ(body(profile(viewerCookie))["username"], "VIEWER");
+}
+
+TEST_F(ProfileTest, RejectsShortLongAndInvalidUsernames)
+{
+    createViewer();
+    const std::pair<std::string, std::string_view> cases[]{
+        {"ab", "Имя пользователя должно содержать не менее 3 символов"},
+        {std::string(31, 'a'), "Имя пользователя должно содержать не более 30 символов"},
+        {"new-name",
+         "Имя пользователя может содержать только латинские буквы, цифры и "
+         "нижнее подчёркивание"},
+    };
+    for (const auto &[username, message] : cases)
+    {
+        SCOPED_TRACE(username);
+        const auto response = changeUsername(username, viewerCookie);
+        ASSERT_EQ(response->statusCode(), k400BadRequest);
+        const auto json = body(response);
+        EXPECT_EQ(json["code"], "AUTH_VALIDATION_ERROR");
+        EXPECT_EQ(json["field"], "username");
+        EXPECT_EQ(json["message"].asString(), message);
+    }
+    EXPECT_EQ(body(profile(viewerCookie))["username"], "viewer");
+}
+
+TEST_F(ProfileTest, RejectsUsernameTakenByAnotherUserRegardlessOfCase)
+{
+    createViewer();
+    createUser("Already_Taken", "other@example.com");
+
+    const auto response = changeUsername("already_taken", viewerCookie);
+    ASSERT_EQ(response->statusCode(), k409Conflict);
+    const auto json = body(response);
+    EXPECT_EQ(json["code"], "AUTH_USERNAME_TAKEN");
+    EXPECT_EQ(json["message"], "Это имя пользователя уже занято");
+    EXPECT_EQ(json["field"], "username");
+    EXPECT_EQ(body(profile(viewerCookie))["username"], "viewer");
+    EXPECT_EQ(scalar("SELECT username FROM users WHERE email = 'other@example.com'"),
+              "Already_Taken");
+}
+
+TEST_F(ProfileTest, RejectsUsernameChangeWithoutAValidSession)
+{
+    createViewer();
+    const auto guest = changeUsername("Viewer_42", {});
+    ASSERT_EQ(guest->statusCode(), k401Unauthorized);
+    EXPECT_EQ(body(guest)["code"], "SESSION_REQUIRED");
+
+    const auto invalid = changeUsername("Viewer_42", {{"dv_session", "missing-session"}});
+    ASSERT_EQ(invalid->statusCode(), k401Unauthorized);
+    EXPECT_EQ(body(invalid)["code"], "SESSION_EXPIRED");
+    EXPECT_EQ(invalid->getCookie("dv_session").maxAge(), 0);
+    EXPECT_EQ(body(profile(viewerCookie))["username"], "viewer");
+}
+
+TEST_F(ProfileTest, RejectsUsernameChangeWithAnInvalidBody)
+{
+    createViewer();
+    const auto notAnObject = run(changeUsernameHandler(
+        db, request(Put, "/api/v1/users/me/username", Json::arrayValue, viewerCookie)));
+    ASSERT_EQ(notAnObject->statusCode(), k400BadRequest);
+    EXPECT_EQ(body(notAnObject)["code"], "AUTH_VALIDATION_ERROR");
+    EXPECT_TRUE(body(notAnObject)["field"].isNull());
+
+    Json::Value payload;
+    payload["username"] = 123;
+    const auto notAString = run(changeUsernameHandler(
+        db, request(Put, "/api/v1/users/me/username", payload, viewerCookie)));
+    ASSERT_EQ(notAString->statusCode(), k400BadRequest);
+    EXPECT_EQ(body(notAString)["code"], "AUTH_VALIDATION_ERROR");
+    EXPECT_EQ(body(notAString)["field"], "username");
+    EXPECT_EQ(body(profile(viewerCookie))["username"], "viewer");
+}
+
+TEST_F(ProfileTest, RejectsUsernameChangeIfTheAccountWasBlockedDuringTheRequest)
+{
+    const auto viewer = createViewer();
+    Json::Value payload;
+    payload["username"] = "Viewer_42";
+    auto req = request(Put, "/api/v1/users/me/username", payload, viewerCookie);
+    run(resolveSession(db, req));
+    db->execSqlSync("UPDATE users SET status = 'blocked' WHERE user_id = $1", viewer);
+
+    const auto response = run(changeUsernameHandler(db, req));
+    ASSERT_EQ(response->statusCode(), k500InternalServerError);
+    EXPECT_EQ(body(response)["code"], "INTERNAL_ERROR");
+    EXPECT_EQ(scalar("SELECT username FROM users WHERE email = 'viewer@example.com'"), "viewer");
 }
