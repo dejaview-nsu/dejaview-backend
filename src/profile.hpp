@@ -10,3 +10,6 @@
 drogon::Task<drogon::HttpResponsePtr> userProfileHandler(drogon::orm::DbClientPtr db,
                                                          drogon::HttpRequestPtr req,
                                                          std::string apiUrl = {});
+
+drogon::Task<drogon::HttpResponsePtr> changeUsernameHandler(drogon::orm::DbClientPtr db,
+                                                            drogon::HttpRequestPtr req);

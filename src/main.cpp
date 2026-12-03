@@ -173,6 +173,8 @@ int main()
                          { return completePasswordResetHandler(db, appUrl, req, apiUrl); }, {Post})
         .registerHandler("/api/v1/users/me", [db, apiUrl = config.apiUrl](HttpRequestPtr req)
                          { return userProfileHandler(db, req, apiUrl); }, {Get})
+        .registerHandler("/api/v1/users/me/username",
+                         [db](HttpRequestPtr req) { return changeUsernameHandler(db, req); }, {Put})
         .registerHandler(std::string(kProfilePhotoPath), [db, profilePhoto](HttpRequestPtr req)
                          { return putProfilePhotoHandler(db, req, profilePhoto); }, {Put})
         .registerHandler(std::string(kProfilePhotoPath), [db, profilePhoto](HttpRequestPtr req)
