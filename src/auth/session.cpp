@@ -56,10 +56,7 @@ Task<std::expected<SessionUser, HttpResponsePtr>> checkSession(orm::DbClientPtr 
     const auto user = co_await currentUser(db, req);
     if (!user)
     {
-        auto response =
-            errorResponse(k401Unauthorized, "SESSION_EXPIRED", "Сессия истекла. Войдите снова");
-        response->addCookie(clearSessionCookie());
-        co_return std::unexpected(response);
+        co_return std::unexpected(sessionExpiredResponse());
     }
     co_return *user;
 }
@@ -93,6 +90,14 @@ Cookie clearSessionCookie()
     cookie.setPath("/api/v1");
     cookie.setMaxAge(0);
     return cookie;
+}
+
+HttpResponsePtr sessionExpiredResponse()
+{
+    auto response =
+        errorResponse(k401Unauthorized, "SESSION_EXPIRED", "Сессия истекла. Войдите снова");
+    response->addCookie(clearSessionCookie());
+    return response;
 }
 
 Task<NewSession> createSession(orm::DbClientPtr db, HttpRequestPtr req, std::int64_t userId)

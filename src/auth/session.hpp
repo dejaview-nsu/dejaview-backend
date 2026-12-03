@@ -76,3 +76,5 @@ drogon::Task<drogon::HttpResponsePtr> logoutHandler(drogon::orm::DbClientPtr db,
 drogon::Cookie sessionCookie(const std::string &token);
 // Стирает dv_session у браузера: Max-Age=0.
 drogon::Cookie clearSessionCookie();
+// 401 SESSION_EXPIRED со сбросом cookie.
+drogon::HttpResponsePtr sessionExpiredResponse();

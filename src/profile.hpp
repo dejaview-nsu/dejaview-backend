@@ -7,6 +7,10 @@
 
 #include <string>
 
+drogon::Task<drogon::HttpResponsePtr> deleteUserProfileHandler(drogon::orm::DbClientPtr db,
+                                                               drogon::HttpRequestPtr req,
+                                                               std::string photoBucket);
+
 drogon::Task<drogon::HttpResponsePtr> userProfileHandler(drogon::orm::DbClientPtr db,
                                                          drogon::HttpRequestPtr req,
                                                          std::string apiUrl = {});
