@@ -69,10 +69,12 @@ docker compose up --build
 | `ML_IMAGE_TIMEOUT_MS`, `ML_VIDEO_TIMEOUT_MS`, `ML_AUDIO_TIMEOUT_MS`, `ML_TEXT_TIMEOUT_MS` | нет | `9000`, `14000`, `14000`, `4000` | общий срок вызова ML для изображения, видео, аудио и текста, включая проверку `/health`; соединение - не дольше 1 с |
 | `ML_FAILURES_TO_OPEN`, `ML_OPEN_FOR_MS` | нет | `5`, `30000` | сколько сбоев ML подряд отключают вызовы и на сколько (backend-ml.md, разд. 5) |
 | `TMDB_ACCESS_TOKEN` | в продакшене | - | Read Access Token TMDB API (themoviedb.org → Settings → API); не задан - карточка фильма, которого нет в `movies`, отвечает 503 |
-| `MEDIA_BASE_URL` | для зеркала | `https://image.tmdb.org/t/p` | публичный HTTP(S)-адрес изображений, например `https://dev.example.org/media`. Бэкенд добавляет `/w500` для постеров и `/w185` для фото актёров |
+| `MEDIA_BASE_URL` | для зеркала | `https://image.tmdb.org/t/p` | публичный HTTP(S)-адрес изображений при пустом `MINIO_CATALOG_BUCKET`. Бэкенд добавляет `/w500` для постеров и `/w185` для фото актёров |
 | `MINIO_ENDPOINT`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` | для изображений в MinIO | - | внутренний адрес MinIO и учётные данные, задаются вместе. В сети Compose адрес `minio:9000`. Для TLS укажите схему `https://` |
 | `MINIO_PROFILE_BUCKET` | нет | `profile-photos` | имя приватного бакета фото профиля, который создаёт `minio-init` в `dejaview-infra` |
 | `MINIO_CATALOG_BUCKET` | для отдачи каталога из MinIO | - | отдельный приватный бакет постеров и фото актёров. Если задан, ссылки каталога ведут на `API_URL/api/v1/media`. Если пуст, используется `MEDIA_BASE_URL` |
+| `MINIO_PROFILE_WORKERS`, `MINIO_CATALOG_WORKERS` | нет | `24`, `24` | число одновременных операций в каждом пуле на экземпляр backend, от 1 до 128. Число удерживаемых ответов ограничено размером соответствующего пула |
+| `PROFILE_PHOTO_DECODE_WORKERS` | нет | `2` | число параллельных проверок JPG и PNG при загрузке аватаров, от 1 до 16 |
 | `API_URL` | нет | `APP_URL` | публичный адрес backend для ссылок на фото профиля и redirect_uri OIDC `{API_URL}/api/v1/auth/oidc/<провайдер>/callback` |
 | `OIDC_YANDEX_CLIENT_ID`, `OIDC_YANDEX_CLIENT_SECRET` | нет | - | приложение на oauth.yandex.ru; не заданы - вход через Яндекс выключен |
 | `OIDC_GOOGLE_CLIENT_ID`, `OIDC_GOOGLE_CLIENT_SECRET` | нет | - | клиент Web application в console.cloud.google.com; не заданы - вход через Google выключен |
