@@ -7,6 +7,18 @@
 #include <stdexcept>
 #include <string>
 
+namespace
+{
+void clearImageTuning()
+{
+    for (const char *name :
+         {"MINIO_PROFILE_WORKERS", "MINIO_CATALOG_WORKERS", "PROFILE_PHOTO_DECODE_WORKERS"})
+    {
+        unsetenv(name);
+    }
+}
+}  // namespace
+
 // loadConfig читает переменные окружения процесса, поэтому каждый тест начинает с известного
 // состояния: корректный POSTGRES_URL и никакого PORT.
 class LoadConfigTest : public ::testing::Test
@@ -14,6 +26,7 @@ class LoadConfigTest : public ::testing::Test
   protected:
     void SetUp() override
     {
+        clearImageTuning();
         unsetenv("PORT");
         setenv("POSTGRES_URL", "postgres://user:secret@db:5432/dejaview", 1);
         setenv("APP_URL", "https://dejaview.ru", 1);
@@ -40,6 +53,7 @@ class LoadConfigTest : public ::testing::Test
 
     void TearDown() override
     {
+        clearImageTuning();
         unsetenv("PORT");
         unsetenv("POSTGRES_URL");
         unsetenv("APP_URL");
@@ -76,6 +90,37 @@ TEST_F(LoadConfigTest, MinioIsOptional)
     const auto config = loadConfig();
     EXPECT_FALSE(config.minio);
     EXPECT_EQ(config.profilePhotoBucket, "profile-photos");
+}
+
+TEST_F(LoadConfigTest, ReadsStorageAndImageTuning)
+{
+    setenv("MINIO_ENDPOINT", "minio:9000", 1);
+    setenv("MINIO_ROOT_USER", "test-user", 1);
+    setenv("MINIO_ROOT_PASSWORD", "test-password", 1);
+    setenv("MINIO_PROFILE_WORKERS", "3", 1);
+    setenv("MINIO_CATALOG_WORKERS", "7", 1);
+    setenv("PROFILE_PHOTO_DECODE_WORKERS", "1", 1);
+
+    const auto config = loadConfig();
+    ASSERT_TRUE(config.minio);
+    EXPECT_EQ(config.minio->workers, 3U);
+    EXPECT_EQ(config.catalogMinioWorkers, 7U);
+    EXPECT_EQ(config.profilePhotoDecodeWorkers, 1U);
+}
+
+TEST_F(LoadConfigTest, RejectsInvalidStorageAndImageTuning)
+{
+    for (const auto &[name, value] : {std::pair{"MINIO_PROFILE_WORKERS", "0"},
+                                      {"MINIO_CATALOG_WORKERS", "129"},
+                                      {"MINIO_CATALOG_WORKERS", "1x"},
+                                      {"PROFILE_PHOTO_DECODE_WORKERS", "-1"},
+                                      {"PROFILE_PHOTO_DECODE_WORKERS", "17"}})
+    {
+        SCOPED_TRACE(name);
+        setenv(name, value, 1);
+        EXPECT_THROW(loadConfig(), std::runtime_error);
+        unsetenv(name);
+    }
 }
 
 TEST_F(LoadConfigTest, ReadsMinioSettings)

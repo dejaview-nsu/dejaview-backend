@@ -158,10 +158,11 @@ TEST_F(ProfilePhotoTest, StorageServesTwentyConcurrentReads)
 
 TEST_F(ProfilePhotoTest, StorageRejectsOverflowAndDrainsQueuedReads)
 {
-    constexpr std::size_t clients = 49;
+    constexpr std::size_t clients = 5;
     const std::string path = "/profile-photos/picture.jpg";
     fakeReplyAfterBatch(path, 0, "queued image");
-    const auto storage = fakeStorage();
+    const auto storage = std::make_shared<Minio>(MinioConfig{
+        .endpoint = fakeUrl, .accessKey = "test-access", .secretKey = "test-secret", .workers = 2});
     std::promise<void> saturated;
     std::atomic_flag notified;
     std::latch start{1};
@@ -200,6 +201,19 @@ TEST_F(ProfilePhotoTest, StorageRejectsOverflowAndDrainsQueuedReads)
         }
     }
     EXPECT_EQ(rejected, 1U);
+    EXPECT_TRUE(run(storage->get("profile-photos", "picture.jpg", 64)).has_value());
+}
+
+TEST_F(ProfilePhotoTest, StorageTimesOutAndReusesItsWorker)
+{
+    const std::string path = "/profile-photos/picture.jpg";
+    fakeReplyAfterBatch(path, 0, "delayed");
+    const auto storage = std::make_shared<Minio>(MinioConfig{
+        .endpoint = fakeUrl, .accessKey = "test-access", .secretKey = "test-secret", .workers = 1});
+    const auto delayed = run(storage->get("profile-photos", "picture.jpg", 64));
+    releaseFakeBatch(path);
+    ASSERT_FALSE(delayed);
+    EXPECT_EQ(delayed.error(), MinioError::Unavailable);
     EXPECT_TRUE(run(storage->get("profile-photos", "picture.jpg", 64)).has_value());
 }
 
