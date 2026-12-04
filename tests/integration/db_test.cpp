@@ -93,6 +93,8 @@ orm::DbClientPtr testDb()
 std::mutex fakeMutex;
 std::map<std::string, std::pair<HttpStatusCode, std::string>> fakeReplies;
 std::map<std::string, HttpRequestPtr> fakeRequests;
+std::map<std::string, std::size_t> fakeBatchSizes;
+std::map<std::string, std::vector<std::function<void()>>> fakeBatches;
 std::thread fakeThread;
 
 // Фейковый сервис - приложение Drogon в отдельном потоке, порт выбирает система. Запускается при
@@ -124,6 +126,22 @@ const std::string &fakeServer()
                     auto response =
                         HttpResponse::newHttpResponse(reply->second.first, CT_APPLICATION_JSON);
                     response->setBody(reply->second.second);
+                    if (const auto batch = fakeBatchSizes.find(req->path());
+                        batch != fakeBatchSizes.end())
+                    {
+                        auto &waiting = fakeBatches[req->path()];
+                        waiting.emplace_back([respond = std::move(respond), response]
+                                             { respond(response); });
+                        if (waiting.size() == batch->second)
+                        {
+                            for (auto &callback : waiting)
+                            {
+                                callback();
+                            }
+                            waiting.clear();
+                        }
+                        return;
+                    }
                     respond(response);
                 });
         fakeThread = std::thread([] { app().run(); });
@@ -162,12 +180,36 @@ void DbTest::SetUp()
     const std::lock_guard lock(fakeMutex);
     fakeReplies.clear();
     fakeRequests.clear();
+    fakeBatchSizes.clear();
+    fakeBatches.clear();
 }
 
 void DbTest::fakeReply(const std::string &path, HttpStatusCode status, const std::string &json)
 {
     const std::lock_guard lock(fakeMutex);
     fakeReplies[path] = {status, json};
+}
+
+void DbTest::fakeReplyAfterBatch(const std::string &path, std::size_t count,
+                                 const std::string &bytes)
+{
+    const std::lock_guard lock(fakeMutex);
+    fakeReplies[path] = {k200OK, bytes};
+    fakeBatchSizes[path] = count;
+}
+
+void DbTest::releaseFakeBatch(const std::string &path)
+{
+    std::vector<std::function<void()>> waiting;
+    {
+        const std::lock_guard lock(fakeMutex);
+        fakeBatchSizes.erase(path);
+        waiting.swap(fakeBatches[path]);
+    }
+    for (const auto &respond : waiting)
+    {
+        respond();
+    }
 }
 
 HttpRequestPtr DbTest::fakeReceived(const std::string &path)
