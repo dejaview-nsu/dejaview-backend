@@ -1,7 +1,10 @@
 #include "movies/media.hpp"
 
 #include "error_response.hpp"
+#include "storage/image_requests.hpp"
 #include "storage/minio.hpp"
+
+#include <drogon/HttpAppFramework.h>
 
 #include <algorithm>
 #include <cctype>
@@ -67,6 +70,8 @@ Task<HttpResponsePtr> movieImageHandler(MovieImageSettings settings, std::string
         if (object.error() == MinioError::NotFound)
             co_return catalogError(k404NotFound, "NOT_FOUND", "Изображение не найдено");
         if (object.error() == MinioError::Busy) co_return imageBusy();
+        if (object.error() == MinioError::TooLarge)
+            co_return catalogError(k502BadGateway, "IMAGE_INVALID", "Изображение недоступно");
         co_return catalogError(k503ServiceUnavailable, "IMAGE_UNAVAILABLE",
                                "Изображение временно недоступно");
     }
@@ -76,4 +81,19 @@ Task<HttpResponsePtr> movieImageHandler(MovieImageSettings settings, std::string
     auto response = imageResponse(std::move(object->body), format->type, std::move(permit));
     response->addHeader("cache-control", "public, max-age=3600");
     co_return response;
+}
+
+void registerMovieImageRoute(HttpAppFramework &framework,
+                             std::shared_ptr<const MovieImageSettings> settings,
+                             ImageRequests requests)
+{
+    framework.registerHandler(
+        std::string(kMovieImagePath) + "/{size}/{name}",
+        [settings = std::move(settings), requests = std::move(requests)](
+            HttpRequestPtr, std::string size, std::string name)
+        {
+            return finishImageRequest(
+                requests, movieImageHandler(*settings, std::move(size), std::move(name)));
+        },
+        {Get});
 }

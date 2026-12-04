@@ -13,6 +13,12 @@
 #include <string_view>
 
 class Minio;
+class ImageRequests;
+
+namespace drogon
+{
+class HttpAppFramework;
+}
 
 inline constexpr std::string_view kProfilePhotoPath = "/api/v1/users/me/avatar";
 inline constexpr std::size_t kProfilePhotoConcurrency = 24;
@@ -39,5 +45,8 @@ drogon::Task<drogon::HttpResponsePtr> getProfilePhotoHandler(drogon::orm::DbClie
 drogon::Task<drogon::HttpResponsePtr> deleteProfilePhotoHandler(drogon::orm::DbClientPtr db,
                                                                 drogon::HttpRequestPtr req,
                                                                 ProfilePhotoSettings settings);
+
+void registerProfilePhotoRoutes(drogon::HttpAppFramework &framework, drogon::orm::DbClientPtr db,
+                                ProfilePhotoSettings settings, ImageRequests requests);
 
 void processProfilePhotoCleanup(const drogon::orm::DbClientPtr &db, Minio &storage);

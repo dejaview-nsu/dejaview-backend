@@ -8,6 +8,12 @@
 #include <string>
 
 class Minio;
+class ImageRequests;
+
+namespace drogon
+{
+class HttpAppFramework;
+}
 
 inline constexpr char kMovieImagePath[] = "/api/v1/media";
 
@@ -30,3 +36,6 @@ struct MovieImageSettings
 
 drogon::Task<drogon::HttpResponsePtr> movieImageHandler(MovieImageSettings settings,
                                                         std::string size, std::string name);
+void registerMovieImageRoute(drogon::HttpAppFramework &framework,
+                             std::shared_ptr<const MovieImageSettings> settings,
+                             ImageRequests requests);

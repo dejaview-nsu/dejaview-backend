@@ -5,8 +5,10 @@
 #include "error_response.hpp"
 #include "profile_photo_multipart.hpp"
 #include "profile_photo_validation.hpp"
+#include "storage/image_requests.hpp"
 #include "storage/minio.hpp"
 
+#include <drogon/HttpAppFramework.h>
 #include <trantor/utils/Logger.h>
 
 #include <cstdint>
@@ -249,6 +251,24 @@ Task<HttpResponsePtr> deleteProfilePhotoHandler(orm::DbClientPtr db, HttpRequest
         co_return internalError();
     }
     co_return HttpResponse::newHttpResponse(k204NoContent, CT_NONE);
+}
+
+void registerProfilePhotoRoutes(HttpAppFramework &framework, orm::DbClientPtr db,
+                                ProfilePhotoSettings settings, ImageRequests requests)
+{
+    framework
+        .registerHandler(
+            std::string(kProfilePhotoPath), [db, settings, requests](HttpRequestPtr req)
+            { return finishImageRequest(requests, putProfilePhotoHandler(db, req, settings)); },
+            {Put})
+        .registerHandler(
+            std::string(kProfilePhotoPath), [db, settings, requests](HttpRequestPtr req)
+            { return finishImageRequest(requests, getProfilePhotoHandler(db, req, settings)); },
+            {Get})
+        .registerHandler(
+            std::string(kProfilePhotoPath), [db, settings, requests](HttpRequestPtr req)
+            { return finishImageRequest(requests, deleteProfilePhotoHandler(db, req, settings)); },
+            {Delete});
 }
 
 void processProfilePhotoCleanup(const orm::DbClientPtr &db, Minio &storage)
