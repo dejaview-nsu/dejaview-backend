@@ -64,9 +64,14 @@ int main()
     }
 
     const ProfilePhotoSettings profilePhoto{
-        .storage = config.minio ? std::make_shared<Minio>(std::move(*config.minio)) : nullptr,
+        .storage = config.minio ? std::make_shared<Minio>(*config.minio) : nullptr,
         .bucket = config.profilePhotoBucket,
         .apiUrl = config.apiUrl};
+    const MovieImageSettings catalogImages{
+        .storage = config.catalogImageBucket.empty()
+                       ? nullptr
+                       : std::make_shared<Minio>(std::move(*config.minio)),
+        .bucket = config.catalogImageBucket};
 
     // Письма из очереди, удаление фотографий и очистка устаревшего
     const auto backgroundJobs = startBackgroundJobs(db, config.smtp, profilePhoto.storage);
@@ -82,6 +87,7 @@ int main()
         std::make_shared<TmdbService>(TmdbSettings{.accessToken = config.tmdbAccessToken});
     const MovieImageUrls images{.posterBaseUrl = config.mediaBaseUrl + "/w500",
                                 .photoBaseUrl = config.mediaBaseUrl + "/w185"};
+    const auto catalogPrefix = std::string(kMovieImagePath) + '/';
 
     LOG_INFO << "dejaview-backend слушает порт " << config.port;
 
@@ -98,12 +104,13 @@ int main()
         .setClientMaxBodySize(kMaxSearchBodyBytes)
         .setExceptionHandler(exceptionHandler)
         // 404, 405 и другие ошибки фреймворка - JSON Error вместо HTML-страницы с версией Drogon
-        // Сессия из cookie определяется один раз до обработчика (requireSession берёт её готовой),
-        // недействительная cookie стирается после - для всех маршрутов сразу
+        // Сессию определяем перед обработчиком. Публичные изображения не зависят от cookie.
         .registerPreHandlingAdvice(
-            [db](const HttpRequestPtr &req, AdviceCallback &&, AdviceChainCallback &&next)
+            [db, catalogPrefix](const HttpRequestPtr &req, AdviceCallback &&,
+                                AdviceChainCallback &&next)
             {
-                if (req->getCookie("dv_session").empty())
+                if (req->matchedPathPattern().starts_with(catalogPrefix) ||
+                    req->getCookie("dv_session").empty())
                 {
                     next();
                     return;
@@ -181,6 +188,10 @@ int main()
                          { return getProfilePhotoHandler(db, req, profilePhoto); }, {Get})
         .registerHandler(std::string(kProfilePhotoPath), [db, profilePhoto](HttpRequestPtr req)
                          { return deleteProfilePhotoHandler(db, req, profilePhoto); }, {Delete})
+        .registerHandler(
+            catalogPrefix + "{size}/{name}",
+            [catalogImages](HttpRequestPtr, std::string size, std::string name)
+            { return movieImageHandler(catalogImages, std::move(size), std::move(name)); }, {Get})
         .registerHandler("/api/v1/users/me/password",
                          [db, appUrl = config.appUrl](HttpRequestPtr req)
                          { return changePasswordHandler(db, appUrl, req); }, {Put})
