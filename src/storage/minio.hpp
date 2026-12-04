@@ -2,6 +2,7 @@
 
 #include "config.hpp"
 
+#include <curl/curl.h>
 #include <drogon/utils/coroutine.h>
 #include <trantor/net/EventLoopThreadPool.h>
 
@@ -9,6 +10,7 @@
 #include <atomic>
 #include <cstddef>
 #include <expected>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -56,11 +58,19 @@ class Minio
         std::string body;
     };
 
-    drogon::Task<std::expected<MinioObject, MinioError>> request(Request operation);
-    std::expected<MinioObject, MinioError> perform(const Request &operation) const;
+    struct CurlCleanup
+    {
+        void operator()(CURL *curl) const noexcept;
+    };
+    using Connection = std::unique_ptr<CURL, CurlCleanup>;
 
-    static constexpr std::size_t kWorkerCount = 4;
+    drogon::Task<std::expected<MinioObject, MinioError>> request(Request operation);
+    std::expected<MinioObject, MinioError> perform(const Request &operation,
+                                                   const Connection &curl) const;
+
+    static constexpr std::size_t kWorkerCount = 24;
     MinioConfig config_;
+    std::array<Connection, kWorkerCount> connections_;
     // Один слот на поток. Пока слот занят, в очередь этого потока больше ничего не ставим.
     std::array<std::atomic_flag, kWorkerCount> busy_{};
     trantor::EventLoopThreadPool workers_{kWorkerCount, "minio"};

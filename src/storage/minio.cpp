@@ -2,7 +2,6 @@
 
 #include "auth/crypto.hpp"
 
-#include <curl/curl.h>
 #include <trantor/utils/Logger.h>
 
 #include <algorithm>
@@ -119,8 +118,18 @@ Minio::Minio(MinioConfig config) : config_(std::move(config))
     {
         throw std::runtime_error("MinIO: не удалось инициализировать libcurl");
     }
+    for (auto &connection : connections_)
+    {
+        connection.reset(curl_easy_init());
+        if (!connection)
+        {
+            throw std::runtime_error("MinIO: не удалось создать клиент libcurl");
+        }
+    }
     workers_.start();
 }
+
+void Minio::CurlCleanup::operator()(CURL *curl) const noexcept { curl_easy_cleanup(curl); }
 
 drogon::Task<std::expected<void, MinioError>> Minio::put(std::string bucket, std::string key,
                                                          std::string contentType, std::string body)
@@ -169,21 +178,18 @@ drogon::Task<std::expected<MinioObject, MinioError>> Minio::request(Request oper
         const auto release = [](std::atomic_flag *slot) { slot->clear(std::memory_order_release); };
         const std::unique_ptr<std::atomic_flag, decltype(release)> slot(&busy_[index], release);
         auto *origin = trantor::EventLoop::getEventLoopOfCurrentThread();
-        if (origin == nullptr)
-        {
-            // Фоновый вызов уже вне event loop. Лимит общий с запросами HTTP.
-            co_return perform(operation);
-        }
         std::expected<MinioObject, MinioError> result;
         // Callback работает с кадром корутины, которую queueInLoopCoro возобновляет после него.
         co_await drogon::queueInLoopCoro(
-            workers_.getLoop(index), [&] { result = perform(operation); }, origin);
+            workers_.getLoop(index), [&] { result = perform(operation, connections_[index]); },
+            origin);
         co_return std::move(result);
     }
     co_return std::unexpected(MinioError::Unavailable);
 }
 
-std::expected<MinioObject, MinioError> Minio::perform(const Request &operation) const
+std::expected<MinioObject, MinioError> Minio::perform(const Request &operation,
+                                                      const Connection &curl) const
 {
     if (!validMinioBucketName(operation.bucket) || !validObjectKey(operation.key) ||
         operation.contentType.find_first_of("\r\n") != std::string::npos)
@@ -193,11 +199,11 @@ std::expected<MinioObject, MinioError> Minio::perform(const Request &operation) 
 
     Download download{.maxBytes = operation.maxBytes, .bytes = {}};
     Headers headers(nullptr, curl_slist_free_all);
-    const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(),
-                                                                   curl_easy_cleanup);
     const auto url = objectUrl(config_, operation.bucket, operation.key);
-    if (!curl || url.empty() ||
-        curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str()) != CURLE_OK ||
+    // Убираем указатели на тело и заголовки до их уничтожения, сохраняя кеш соединений.
+    const std::unique_ptr<CURL, decltype(&curl_easy_reset)> reset(curl.get(), curl_easy_reset);
+    if (url.empty() || curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str()) != CURLE_OK ||
+        curl_easy_setopt(curl.get(), CURLOPT_MAXCONNECTS, 1L) != CURLE_OK ||
         curl_easy_setopt(curl.get(), CURLOPT_PROTOCOLS_STR, "http,https") != CURLE_OK ||
         curl_easy_setopt(curl.get(), CURLOPT_NOPROXY, "*") != CURLE_OK ||
         curl_easy_setopt(curl.get(), CURLOPT_USERNAME, config_.accessKey.c_str()) != CURLE_OK ||
