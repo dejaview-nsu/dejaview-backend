@@ -1,6 +1,8 @@
 #include "storage/image_response.hpp"
+#include "storage/image_requests.hpp"
 
 #include <gtest/gtest.h>
+#include <trantor/net/EventLoopThread.h>
 
 #include <array>
 #include <string>
@@ -37,4 +39,40 @@ TEST(ImageResponseTest, ReleasesAdmissionIfTheResponseIsDiscardedBeforeSending)
     EXPECT_FALSE(budget.tryAcquire());
     response.reset();
     EXPECT_TRUE(budget.tryAcquire());
+}
+
+TEST(ImageRequestsTest, StopsAdmittingAndWaitsForOutstandingLease)
+{
+    const ImageRequests requests;
+    auto active = requests.tryAcquire();
+    ASSERT_TRUE(active);
+    EXPECT_FALSE(requests.stopWhenIdle());
+    EXPECT_FALSE(requests.tryAcquire());
+    active.reset();
+    EXPECT_TRUE(requests.stopWhenIdle());
+}
+
+namespace
+{
+drogon::Task<drogon::HttpResponsePtr> finishOnWorker(trantor::EventLoop *worker)
+{
+    co_await drogon::switchThreadCoro(worker);
+    co_return drogon::HttpResponse::newHttpResponse();
+}
+
+drogon::Task<bool> returnsToHttpLoop(trantor::EventLoop *http, trantor::EventLoop *worker)
+{
+    co_await drogon::switchThreadCoro(http);
+    const auto result = co_await finishImageRequest(ImageRequests{}, finishOnWorker(worker));
+    co_return result && http->isInLoopThread();
+}
+}  // namespace
+
+TEST(ImageRequestsTest, ReturnsToHttpLoopAfterWorkerFinishes)
+{
+    trantor::EventLoopThread http;
+    trantor::EventLoopThread worker;
+    http.run();
+    worker.run();
+    EXPECT_TRUE(drogon::sync_wait(returnsToHttpLoop(http.getLoop(), worker.getLoop())));
 }
