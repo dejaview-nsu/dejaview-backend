@@ -77,6 +77,7 @@ add_library(dejaview-core STATIC
     src/search/query.cpp
     src/search/rules.cpp
     src/search/search.cpp
+    src/storage/image_requests.cpp
     src/storage/image_response.cpp
     src/storage/minio.cpp)
 target_compile_features(dejaview-core PUBLIC cxx_std_23)
