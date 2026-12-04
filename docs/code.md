@@ -72,3 +72,6 @@ db/migrations/          миграции dbmate
   же процессе: `DbTest::fakeReply` задаёт ответ на путь, `fakeReceived` - что прислал backend. Его
   адрес попадает в код через `CaptchaSettings::url` и `OidcSettings::fakeProviderUrl`. С настоящими
   сервисами вход проверяют вручную ([oidc.md](oidc.md)).
+- HTTP-ответы каталога проверяет `python3 tests/integration/check_catalog_wire.py` из Dev
+  Container после сборки. Скрипту нужна тестовая БД `TEST_DATABASE_URL`, а хранилище он поднимает
+  сам. При необходимости путь к бинарнику задаётся переменной `TEST_BACKEND_EXE`.
