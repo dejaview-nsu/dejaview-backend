@@ -92,7 +92,7 @@ Task<std::string> currentPhotoKey(orm::DbClientPtr db, std::int64_t userId)
     co_return rows.empty() ? std::string{} : rows[0]["avatar_key"].as<std::string>();
 }
 
-HttpResponsePtr photoResponse(MinioObject object)
+HttpResponsePtr photoResponse(MinioObject object, std::shared_ptr<void> permit)
 {
     if (object.body.empty() ||
         (object.contentType != kProfilePhotoJpeg && object.contentType != kProfilePhotoPng))
@@ -100,11 +100,9 @@ HttpResponsePtr photoResponse(MinioObject object)
         LOG_WARN << "MinIO вернул пустое фото профиля или неожиданный MIME";
         return privateResponse(internalError());
     }
-    auto response = HttpResponse::newHttpResponse(
-        k200OK, object.contentType == kProfilePhotoJpeg ? CT_IMAGE_JPG : CT_IMAGE_PNG);
-    response->addHeader("x-content-type-options", "nosniff");
-    response->setBody(std::move(object.body));
-    return privateResponse(response);
+    return privateResponse(imageResponse(
+        std::move(object.body),
+        object.contentType == kProfilePhotoJpeg ? CT_IMAGE_JPG : CT_IMAGE_PNG, std::move(permit)));
 }
 }  // namespace
 
@@ -193,10 +191,19 @@ Task<HttpResponsePtr> getProfilePhotoHandler(orm::DbClientPtr db, HttpRequestPtr
         {
             break;
         }
+        auto permit = settings.downloadBudget.tryAcquire();
+        if (!permit)
+        {
+            co_return imageBusy();
+        }
         auto object = co_await settings.storage->get(settings.bucket, key, kMaxProfilePhotoBytes);
         if (object)
         {
-            co_return photoResponse(std::move(*object));
+            co_return photoResponse(std::move(*object), std::move(permit));
+        }
+        if (object.error() == MinioError::Busy)
+        {
+            co_return imageBusy();
         }
         if (object.error() != MinioError::NotFound)
         {

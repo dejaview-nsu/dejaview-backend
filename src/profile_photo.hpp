@@ -1,5 +1,7 @@
 #pragma once
 
+#include "storage/image_response.hpp"
+
 #include <drogon/HttpRequest.h>
 #include <drogon/HttpResponse.h>
 #include <drogon/orm/DbClient.h>
@@ -12,12 +14,14 @@
 class Minio;
 
 inline constexpr std::string_view kProfilePhotoPath = "/api/v1/users/me/avatar";
+inline constexpr std::size_t kProfilePhotoConcurrency = 24;
 
 struct ProfilePhotoSettings
 {
     std::shared_ptr<Minio> storage;
     std::string bucket;
     std::string apiUrl;
+    ImageBudget downloadBudget{kProfilePhotoConcurrency};
 };
 
 std::string profilePhotoUrl(std::string_view apiUrl, std::string_view key);
