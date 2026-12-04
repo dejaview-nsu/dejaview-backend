@@ -3,6 +3,7 @@
 #include "auth/session.hpp"
 #include "integration/db_test.hpp"
 #include "integration/image_test_support.hpp"
+#include "integration/storage_test_fixture.hpp"
 #include "profile.hpp"
 #include "profile_photo_samples.hpp"
 #include "storage/minio.hpp"
@@ -392,4 +393,57 @@ TEST_F(ProfilePhotoTest, ConcurrentReplaceAndDeleteNeverScheduleTheActivePhotoFo
     processProfilePhotoCleanup(db, *settings.storage);
     processProfilePhotoCleanup(db, *settings.storage);
     EXPECT_EQ(scalar("SELECT count(*) FROM profile_photo_cleanup"), "0");
+}
+
+TEST_F(ProfilePhotoTest, TwentyUsersCanUploadReadAndReplaceTheirPhotos)
+{
+    settings.storage = fakeStorage();
+    fakeObjectStore(settings.bucket);
+    constexpr std::size_t clients = 20;
+    std::vector<std::map<std::string, std::string>> sessions;
+    std::vector<std::string> initial;
+    std::vector<std::string> replacements;
+    for (std::size_t index = 0; index < clients; ++index)
+    {
+        sessions.push_back(signIn("viewer" + std::to_string(index)));
+        const auto side = 200 + static_cast<unsigned>(index);
+        initial.push_back(profileJpeg(static_cast<int>(side)));
+        replacements.push_back(profilePng(side, side));
+    }
+
+    const auto parallel = [&](auto operation)
+    {
+        std::latch start{1};
+        std::vector<std::future<bool>> results;
+        for (std::size_t index = 0; index < clients; ++index)
+        {
+            results.push_back(std::async(std::launch::async,
+                                         [&, index]
+                                         {
+                                             start.wait();
+                                             return operation(index);
+                                         }));
+        }
+        start.count_down();
+        for (std::size_t index = 0; index < clients; ++index)
+        {
+            SCOPED_TRACE(index);
+            EXPECT_TRUE(results[index].get());
+        }
+    };
+
+    parallel([&](std::size_t index)
+             { return put(filePart(initial[index]), sessions[index])->statusCode() == k200OK; });
+    parallel([&](std::size_t index) { return readImage(get(sessions[index])) == initial[index]; });
+    parallel(
+        [&](std::size_t index)
+        { return put(filePart(replacements[index]), sessions[index])->statusCode() == k200OK; });
+    parallel(
+        [&](std::size_t index)
+        {
+            const auto current = get(sessions[index]);
+            return current->statusCode() == k200OK &&
+                   current->getHeader("cache-control") == "no-store" &&
+                   readImage(current) == replacements[index];
+        });
 }
