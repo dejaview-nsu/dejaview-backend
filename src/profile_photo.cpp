@@ -126,6 +126,12 @@ Task<HttpResponsePtr> putProfilePhotoHandler(orm::DbClientPtr db, HttpRequestPtr
         co_return user.error();
     }
 
+    const auto permit = settings.uploadBudget.tryAcquire();
+    if (!permit)
+    {
+        co_return imageBusy();
+    }
+
     const auto file = profilePhotoPart(req->getHeader("content-type"), req->body());
     if (!file)
     {
@@ -134,7 +140,7 @@ Task<HttpResponsePtr> putProfilePhotoHandler(orm::DbClientPtr db, HttpRequestPtr
                             kFileField)
             : validationError(ProfilePhotoError::Required);
     }
-    const auto mime = checkProfilePhoto(*file);
+    const auto mime = co_await settings.decoder->check(*file);
     if (!mime)
     {
         co_return validationError(mime.error());
@@ -154,6 +160,10 @@ Task<HttpResponsePtr> putProfilePhotoHandler(orm::DbClientPtr db, HttpRequestPtr
                                                        std::string(*file));
     if (!stored)
     {
+        if (stored.error() == MinioError::Busy)
+        {
+            co_return imageBusy();
+        }
         co_return internalError();
     }
     if (!co_await setPhotoKey(db, user->userId, settings.bucket, key))

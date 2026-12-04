@@ -133,3 +133,15 @@ std::expected<std::string_view, ProfilePhotoError> checkProfilePhoto(std::string
     }
     return std::unexpected(ProfilePhotoError::UnsupportedFormat);
 }
+
+ProfilePhotoDecoder::ProfilePhotoDecoder() { workers_.start(); }
+
+drogon::Task<std::expected<std::string_view, ProfilePhotoError>> ProfilePhotoDecoder::check(
+    std::string_view content)
+{
+    std::expected<std::string_view, ProfilePhotoError> result;
+    co_await drogon::queueInLoopCoro(
+        workers_.getNextLoop(), [&] { result = checkProfilePhoto(content); },
+        trantor::EventLoop::getEventLoopOfCurrentThread());
+    co_return result;
+}

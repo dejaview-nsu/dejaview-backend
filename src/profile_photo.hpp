@@ -1,5 +1,6 @@
 #pragma once
 
+#include "profile_photo_validation.hpp"
 #include "storage/image_response.hpp"
 
 #include <drogon/HttpRequest.h>
@@ -22,6 +23,8 @@ struct ProfilePhotoSettings
     std::string bucket;
     std::string apiUrl;
     ImageBudget downloadBudget{kProfilePhotoConcurrency};
+    ImageBudget uploadBudget{kProfilePhotoConcurrency};
+    std::shared_ptr<ProfilePhotoDecoder> decoder = std::make_shared<ProfilePhotoDecoder>();
 };
 
 std::string profilePhotoUrl(std::string_view apiUrl, std::string_view key);
