@@ -44,6 +44,9 @@ db/migrations/          миграции dbmate
 - БД интеграционных тестов - `TEST_DATABASE_URL`, сервис `postgres-test` из `compose.yaml`:
   `docker compose up -d postgres-test` на компьютере. В Dev Container переменная уже задана. Без неё
   интеграционные тесты пропускаются (Skipped), остальные идут как обычно.
+- `TEST_MINIO_ENDPOINT` - адрес отдельного тестового MinIO для двух интеграционных сценариев
+  аватаров. Им нужен бакет `profile-photos` и тестовые учётные данные
+  `profile-test` / `profile-test-local`. Без этой переменной оба теста пропускаются.
 - Пороги покрытия (#17098): весь `src/` - 70%, авторизация `src/auth/` и поиск `src/search/` - по 80%.
   Ниже - `coverage` завершается ошибкой; без тестовой БД эти пороги не набрать.
 - **Покрытие считается только Clang-сборкой:** gcov из GCC не видит тела корутин (`Task<...>`), а
@@ -72,6 +75,6 @@ db/migrations/          миграции dbmate
   же процессе: `DbTest::fakeReply` задаёт ответ на путь, `fakeReceived` - что прислал backend. Его
   адрес попадает в код через `CaptchaSettings::url` и `OidcSettings::fakeProviderUrl`. С настоящими
   сервисами вход проверяют вручную ([oidc.md](oidc.md)).
-- HTTP-ответы каталога проверяет `python3 tests/integration/check_catalog_wire.py` из Dev
-  Container после сборки. Скрипту нужна тестовая БД `TEST_DATABASE_URL`, а хранилище он поднимает
-  сам. При необходимости путь к бинарнику задаётся переменной `TEST_BACKEND_EXE`.
+- `CatalogImageTest.HttpRouteDoesNotResolveStaleSessions` проверяет GET каталога через
+  маршрутизатор Drogon и тестовое HTTP-хранилище. Тест использует `TEST_DATABASE_URL`
+  и входит в обычный прогон CTest.
