@@ -104,6 +104,36 @@ std::map<std::string, std::size_t> fakeBatchSizes;
 std::map<std::string, std::vector<std::function<void()>>> fakeBatches;
 std::thread fakeThread;
 
+std::string fakeObjectPrefix;
+std::map<std::string, FakeReply> fakeObjects;
+
+HttpResponsePtr fakeObjectResponse(const HttpRequestPtr &request)
+{
+    const auto &path = request->path();
+    if (fakeObjectPrefix.empty() || !path.starts_with(fakeObjectPrefix))
+    {
+        return HttpResponse::newHttpResponse(k404NotFound, CT_APPLICATION_JSON);
+    }
+    if (request->method() == Put)
+    {
+        fakeObjects[path] = {k200OK, std::string(request->body()), request->contentType()};
+        return HttpResponse::newHttpResponse(k200OK, CT_NONE);
+    }
+    if (request->method() == Delete)
+    {
+        fakeObjects.erase(path);
+        return HttpResponse::newHttpResponse(k204NoContent, CT_NONE);
+    }
+    const auto object = fakeObjects.find(path);
+    if (object == fakeObjects.end())
+    {
+        return HttpResponse::newHttpResponse(k404NotFound, CT_APPLICATION_JSON);
+    }
+    auto response = HttpResponse::newHttpResponse(k200OK, object->second.mime);
+    response->setBody(object->second.body);
+    return response;
+}
+
 // Фейковый сервис - приложение Drogon в отдельном потоке, порт выбирает система. Запускается при
 // первом вызове. Нужен и самим запросам: HttpClient работает в цикле событий приложения, без
 // запуска обращение к внешнему сервису не завершилось бы никогда
@@ -127,7 +157,7 @@ const std::string &fakeServer()
                     const auto reply = fakeReplies.find(req->path());
                     if (reply == fakeReplies.end())
                     {
-                        respond(HttpResponse::newHttpResponse(k404NotFound, CT_APPLICATION_JSON));
+                        respond(fakeObjectResponse(req));
                         return;
                     }
                     auto response =
@@ -187,6 +217,8 @@ void DbTest::SetUp()
     const std::lock_guard lock(fakeMutex);
     fakeReplies.clear();
     fakeRequests.clear();
+    fakeObjectPrefix.clear();
+    fakeObjects.clear();
     fakeBatchSizes.clear();
     fakeBatches.clear();
 }
@@ -202,6 +234,12 @@ void fakeImageReply(const std::string &path, HttpStatusCode status, const std::s
 {
     const std::lock_guard lock(fakeMutex);
     fakeReplies[path] = {status, bytes, mime};
+}
+
+void fakeObjectStore(const std::string &bucket)
+{
+    const std::lock_guard lock(fakeMutex);
+    fakeObjectPrefix = '/' + bucket + '/';
 }
 
 void DbTest::fakeReplyAfterBatch(const std::string &path, std::size_t count,
