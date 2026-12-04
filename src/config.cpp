@@ -1,5 +1,6 @@
 #include "config.hpp"
 
+#include "movies/media.hpp"
 #include "storage/minio.hpp"
 
 #include <curl/curl.h>
@@ -210,7 +211,7 @@ MlConfig readMl()
 Config loadConfig()
 {
     // Элементы в фигурных скобках вычисляются слева направо: переменные проверяются по порядку.
-    return Config{
+    auto config = Config{
         .port = readPort(),
         .databaseUrl = readDatabaseUrl(),
         .appUrl = readAppUrl(),
@@ -224,8 +225,25 @@ Config loadConfig()
         .vk = {.clientId = std::string(env("OIDC_VK_CLIENT_ID").value_or(""))},
         .ml = readMl(),
         .tmdbAccessToken = std::string(env("TMDB_ACCESS_TOKEN").value_or("")),
-        .mediaBaseUrl = readMediaBaseUrl(),
+        .mediaBaseUrl = {},
         .minio = readMinio(),
         .profilePhotoBucket = readProfilePhotoBucket(),
+        .catalogImageBucket = std::string(env("MINIO_CATALOG_BUCKET").value_or("")),
     };
+    if (config.catalogImageBucket.empty())
+    {
+        config.mediaBaseUrl = readMediaBaseUrl();
+        return config;
+    }
+    if (!config.minio)
+    {
+        throw std::runtime_error("MINIO_CATALOG_BUCKET: требуется подключение к MinIO");
+    }
+    if (!validMinioBucketName(config.catalogImageBucket) ||
+        config.catalogImageBucket == config.profilePhotoBucket)
+    {
+        throw std::runtime_error("MINIO_CATALOG_BUCKET: требуется отдельный бакет каталога");
+    }
+    config.mediaBaseUrl = readHttpBaseUrl("API_URL", config.apiUrl) + kMovieImagePath;
+    return config;
 }

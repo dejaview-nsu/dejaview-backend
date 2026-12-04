@@ -76,6 +76,7 @@ struct Config
     std::string mediaBaseUrl;
     std::optional<MinioConfig> minio;
     std::string profilePhotoBucket;
+    std::string catalogImageBucket;
 };
 
 // Читает настройки из переменных окружения. При некорректном значении бросает std::runtime_error.
