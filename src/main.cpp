@@ -14,10 +14,12 @@
 #include "ratings.hpp"
 #include "reviews.hpp"
 #include "search/search.hpp"
+#include "storage/image_requests.hpp"
 #include "storage/minio.hpp"
 
 #include <drogon/drogon.h>
 
+#include <atomic>
 #include <cstdio>
 #include <exception>
 #include <memory>
@@ -26,7 +28,17 @@
 
 using namespace drogon;
 
+namespace
+{
+constexpr double kShutdownPollSeconds = 0.05;
+static_assert(std::atomic_bool::is_always_lock_free);
+std::atomic_bool shutdownRequested{false};
+
+void requestShutdown() noexcept { shutdownRequested.store(true, std::memory_order_relaxed); }
+}  // namespace
+
 int main()
+try
 {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
 
@@ -63,15 +75,25 @@ int main()
                  << "/api/v1/auth/oidc/<провайдер>/callback";
     }
 
+    const auto profileWorkers = config.minio ? config.minio->workers : kDefaultMinioWorkers;
     const ProfilePhotoSettings profilePhoto{
         .storage = config.minio ? std::make_shared<Minio>(*config.minio) : nullptr,
         .bucket = config.profilePhotoBucket,
-        .apiUrl = config.apiUrl};
-    const MovieImageSettings catalogImages{
-        .storage = config.catalogImageBucket.empty()
-                       ? nullptr
-                       : std::make_shared<Minio>(std::move(*config.minio)),
-        .bucket = config.catalogImageBucket};
+        .apiUrl = config.apiUrl,
+        .downloadBudget = ImageBudget(profileWorkers),
+        .uploadBudget = ImageBudget(profileWorkers),
+        .decoder = std::make_shared<ProfilePhotoDecoder>(config.profilePhotoDecodeWorkers)};
+    std::shared_ptr<Minio> catalogStorage;
+    if (!config.catalogImageBucket.empty())
+    {
+        auto catalogConfig = *config.minio;
+        catalogConfig.workers = config.catalogMinioWorkers;
+        catalogStorage = std::make_shared<Minio>(std::move(catalogConfig));
+    }
+    const auto catalogImages = std::make_shared<const MovieImageSettings>(
+        MovieImageSettings{.storage = std::move(catalogStorage),
+                           .bucket = config.catalogImageBucket,
+                           .budget = ImageBudget(config.catalogMinioWorkers)});
 
     // Письма из очереди, удаление фотографий и очистка устаревшего
     const auto backgroundJobs = startBackgroundJobs(db, config.smtp, profilePhoto.storage);
@@ -87,11 +109,31 @@ int main()
         std::make_shared<TmdbService>(TmdbSettings{.accessToken = config.tmdbAccessToken});
     const MovieImageUrls images{.posterBaseUrl = config.mediaBaseUrl + "/w500",
                                 .photoBaseUrl = config.mediaBaseUrl + "/w185"};
-    const auto catalogPrefix = std::string(kMovieImagePath) + '/';
+    const ImageRequests imageRequests;
 
     LOG_INFO << "dejaview-backend слушает порт " << config.port;
 
+    registerSessionAdvice(app(), db);
+    registerMovieImageRoute(app(), catalogImages, imageRequests);
+    registerProfilePhotoRoutes(app(), db, profilePhoto, imageRequests);
     app()
+        .setTermSignalHandler(requestShutdown)
+        .setIntSignalHandler(requestShutdown)
+        .registerBeginningAdvice(
+            [imageRequests]
+            {
+                // Пока операция выполняется, её исходный HTTP loop должен оставаться жив.
+                app().getLoop()->runEvery(
+                    kShutdownPollSeconds,
+                    [imageRequests]
+                    {
+                        if (shutdownRequested.load(std::memory_order_relaxed) &&
+                            imageRequests.stopWhenIdle())
+                        {
+                            app().quit();
+                        }
+                    });
+            })
         .addListener("0.0.0.0", config.port)
         .setThreadNum(0)
         .enableServerHeader(false)
@@ -104,33 +146,6 @@ int main()
         .setClientMaxBodySize(kMaxSearchBodyBytes)
         .setExceptionHandler(exceptionHandler)
         // 404, 405 и другие ошибки фреймворка - JSON Error вместо HTML-страницы с версией Drogon
-        // Сессию определяем перед обработчиком. Публичные изображения не зависят от cookie.
-        .registerPreHandlingAdvice(
-            [db, catalogPrefix](const HttpRequestPtr &req, AdviceCallback &&,
-                                AdviceChainCallback &&next)
-            {
-                if (req->matchedPathPattern().starts_with(catalogPrefix) ||
-                    req->getCookie("dv_session").empty())
-                {
-                    next();
-                    return;
-                }
-                async_run(
-                    [db, req, next = std::move(next)]() -> Task<>
-                    {
-                        try
-                        {
-                            co_await resolveSession(db, req);
-                        }
-                        catch (const std::exception &e)
-                        {
-                            // БД недоступна: обработчик попробует сам и ответит 500, если нужно
-                            LOG_WARN << "сессия не определена: " << e.what();
-                        }
-                        next();
-                    });
-            })
-        .registerPostHandlingAdvice(clearStaleSessionCookie)
         .setCustomErrorHandler(
             [](HttpStatusCode status, const HttpRequestPtr &req)
             {
@@ -182,16 +197,6 @@ int main()
                          { return userProfileHandler(db, req, apiUrl); }, {Get})
         .registerHandler("/api/v1/users/me/username",
                          [db](HttpRequestPtr req) { return changeUsernameHandler(db, req); }, {Put})
-        .registerHandler(std::string(kProfilePhotoPath), [db, profilePhoto](HttpRequestPtr req)
-                         { return putProfilePhotoHandler(db, req, profilePhoto); }, {Put})
-        .registerHandler(std::string(kProfilePhotoPath), [db, profilePhoto](HttpRequestPtr req)
-                         { return getProfilePhotoHandler(db, req, profilePhoto); }, {Get})
-        .registerHandler(std::string(kProfilePhotoPath), [db, profilePhoto](HttpRequestPtr req)
-                         { return deleteProfilePhotoHandler(db, req, profilePhoto); }, {Delete})
-        .registerHandler(
-            catalogPrefix + "{size}/{name}",
-            [catalogImages](HttpRequestPtr, std::string size, std::string name)
-            { return movieImageHandler(catalogImages, std::move(size), std::move(name)); }, {Get})
         .registerHandler("/api/v1/users/me/password",
                          [db, appUrl = config.appUrl](HttpRequestPtr req)
                          { return changePasswordHandler(db, appUrl, req); }, {Put})
@@ -257,4 +262,9 @@ int main()
                          [db](HttpRequestPtr req, std::string movieId)
                          { return movieListsStateHandler(db, req, std::move(movieId)); }, {Get})
         .run();
+}
+catch (const std::exception &)
+{
+    LOG_ERROR << "Ошибка запуска или остановки backend";
+    return 1;
 }
