@@ -134,7 +134,14 @@ std::expected<std::string_view, ProfilePhotoError> checkProfilePhoto(std::string
     return std::unexpected(ProfilePhotoError::UnsupportedFormat);
 }
 
-ProfilePhotoDecoder::ProfilePhotoDecoder() { workers_.start(); }
+ProfilePhotoDecoder::ProfilePhotoDecoder(std::size_t workers) : workers_{workers, "image-decode"}
+{
+    if (workers == 0)
+    {
+        throw std::invalid_argument("Декодеру фотографий нужен хотя бы один рабочий поток");
+    }
+    workers_.start();
+}
 
 drogon::Task<std::expected<std::string_view, ProfilePhotoError>> ProfilePhotoDecoder::check(
     std::string_view content)

@@ -17,6 +17,15 @@
 namespace
 {
 constexpr std::uint16_t kDefaultPort = 8081;
+constexpr int kMaxMinioWorkers = 128;
+constexpr int kMaxDecodeWorkers = 16;
+
+int readPositiveInt(const char *name, int fallback, int max = std::numeric_limits<int>::max());
+
+std::size_t readWorkers(const char *name, std::size_t fallback, int max)
+{
+    return static_cast<std::size_t>(readPositiveInt(name, static_cast<int>(fallback), max));
+}
 
 // Значение переменной окружения или nullopt, если она не задана
 std::optional<std::string_view> env(const char *name)
@@ -101,6 +110,8 @@ std::string readMediaBaseUrl()
 
 std::optional<MinioConfig> readMinio()
 {
+    MinioConfig config;
+    config.workers = readWorkers("MINIO_PROFILE_WORKERS", config.workers, kMaxMinioWorkers);
     const auto endpoint = env("MINIO_ENDPOINT").value_or("");
     const auto accessKey = env("MINIO_ROOT_USER").value_or("");
     const auto secretKey = env("MINIO_ROOT_PASSWORD").value_or("");
@@ -120,8 +131,10 @@ std::optional<MinioConfig> readMinio()
     {
         throw std::runtime_error("MINIO_ENDPOINT: ожидается адрес хоста без пути");
     }
-    return MinioConfig{
-        .endpoint = url, .accessKey = std::string(accessKey), .secretKey = std::string(secretKey)};
+    config.endpoint = url;
+    config.accessKey = accessKey;
+    config.secretKey = secretKey;
+    return config;
 }
 
 std::string readProfilePhotoBucket()
@@ -168,8 +181,7 @@ SmtpConfig readSmtp()
     };
 }
 
-// Целое от 1 до INT_MAX из переменной окружения; не задана - fallback
-int readPositiveInt(const char *name, int fallback)
+int readPositiveInt(const char *name, int fallback, int max)
 {
     const auto value = env(name);
     if (!value)
@@ -179,10 +191,10 @@ int readPositiveInt(const char *name, int fallback)
     int number = 0;
     const char *last = value->data() + value->size();
     const auto [end, error] = std::from_chars(value->data(), last, number);
-    if (error != std::errc{} || end != last || number <= 0)
+    if (error != std::errc{} || end != last || number <= 0 || number > max)
     {
-        throw std::runtime_error(std::format("{}: ожидается целое число от 1 до {}, получено '{}'",
-                                             name, std::numeric_limits<int>::max(), *value));
+        throw std::runtime_error(
+            std::format("{}: ожидается целое число от 1 до {}, получено '{}'", name, max, *value));
     }
     return number;
 }
@@ -230,6 +242,10 @@ Config loadConfig()
         .profilePhotoBucket = readProfilePhotoBucket(),
         .catalogImageBucket = std::string(env("MINIO_CATALOG_BUCKET").value_or("")),
     };
+    config.catalogMinioWorkers =
+        readWorkers("MINIO_CATALOG_WORKERS", config.catalogMinioWorkers, kMaxMinioWorkers);
+    config.profilePhotoDecodeWorkers = readWorkers(
+        "PROFILE_PHOTO_DECODE_WORKERS", config.profilePhotoDecodeWorkers, kMaxDecodeWorkers);
     if (config.catalogImageBucket.empty())
     {
         config.mediaBaseUrl = readMediaBaseUrl();

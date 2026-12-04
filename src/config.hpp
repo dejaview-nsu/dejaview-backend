@@ -45,11 +45,14 @@ struct MlConfig
     std::chrono::milliseconds openFor{30'000};
 };
 
+inline constexpr std::size_t kDefaultMinioWorkers = 24;
+
 struct MinioConfig
 {
     std::string endpoint;
     std::string accessKey;
     std::string secretKey;
+    std::size_t workers = kDefaultMinioWorkers;
 };
 
 struct Config
@@ -77,6 +80,8 @@ struct Config
     std::optional<MinioConfig> minio;
     std::string profilePhotoBucket;
     std::string catalogImageBucket;
+    std::size_t catalogMinioWorkers = kDefaultMinioWorkers;
+    std::size_t profilePhotoDecodeWorkers = 2;
 };
 
 // Читает настройки из переменных окружения. При некорректном значении бросает std::runtime_error.

@@ -26,13 +26,12 @@ std::expected<std::string_view, ProfilePhotoError> checkProfilePhoto(std::string
 class ProfilePhotoDecoder
 {
   public:
-    ProfilePhotoDecoder();
+    explicit ProfilePhotoDecoder(std::size_t workers = 2);
 
     // Владелец тела запроса должен держать его до завершения проверки.
     drogon::Task<std::expected<std::string_view, ProfilePhotoError>> check(
         std::string_view content);
 
   private:
-    static constexpr std::size_t kWorkerCount = 2;
-    trantor::EventLoopThreadPool workers_{kWorkerCount, "image-decode"};
+    trantor::EventLoopThreadPool workers_;
 };
