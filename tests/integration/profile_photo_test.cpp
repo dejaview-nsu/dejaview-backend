@@ -6,6 +6,8 @@
 #include "profile_photo_samples.hpp"
 #include "storage/minio.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <future>
@@ -14,6 +16,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 using namespace drogon;
 
@@ -123,6 +126,79 @@ TEST_F(ProfilePhotoTest, RequiresSessionBeforeReadingOrMutatingPhoto)
         EXPECT_EQ(response->statusCode(), k401Unauthorized);
         EXPECT_EQ(body(response)["code"], "SESSION_EXPIRED");
     }
+}
+
+TEST_F(ProfilePhotoTest, StorageServesTwentyConcurrentReads)
+{
+    constexpr std::size_t clients = 20;
+    fakeReplyAfterBatch("/profile-photos/picture.jpg", clients, "image bytes");
+    const auto storage = fakeStorage();
+    std::latch start{1};
+    std::vector<std::future<std::expected<MinioObject, MinioError>>> results;
+    for (std::size_t index = 0; index < clients; ++index)
+    {
+        results.push_back(std::async(std::launch::async,
+                                     [&]
+                                     {
+                                         start.wait();
+                                         return run(
+                                             storage->get("profile-photos", "picture.jpg", 64));
+                                     }));
+    }
+    start.count_down();
+    for (auto &future : results)
+    {
+        const auto result = future.get();
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(result->body, "image bytes");
+    }
+}
+
+TEST_F(ProfilePhotoTest, StorageRejectsOverflowAndDrainsQueuedReads)
+{
+    constexpr std::size_t clients = 49;
+    const std::string path = "/profile-photos/picture.jpg";
+    fakeReplyAfterBatch(path, 0, "queued image");
+    const auto storage = fakeStorage();
+    std::promise<void> saturated;
+    std::atomic_flag notified;
+    std::latch start{1};
+    std::vector<std::future<std::expected<MinioObject, MinioError>>> results;
+    for (std::size_t index = 0; index < clients; ++index)
+    {
+        results.push_back(std::async(
+            std::launch::async,
+            [&]
+            {
+                start.wait();
+                auto result = run(storage->get("profile-photos", "picture.jpg", 64));
+                if (!result && result.error() == MinioError::Busy && !notified.test_and_set())
+                {
+                    saturated.set_value();
+                }
+                return result;
+            }));
+    }
+    start.count_down();
+    const auto overflow = saturated.get_future().wait_for(std::chrono::seconds(3));
+    releaseFakeBatch(path);
+    EXPECT_EQ(overflow, std::future_status::ready);
+    std::size_t rejected = 0;
+    for (auto &future : results)
+    {
+        const auto result = future.get();
+        if (result)
+        {
+            EXPECT_EQ(result->body, "queued image");
+        }
+        else
+        {
+            EXPECT_EQ(result.error(), MinioError::Busy);
+            ++rejected;
+        }
+    }
+    EXPECT_EQ(rejected, 1U);
+    EXPECT_TRUE(run(storage->get("profile-photos", "picture.jpg", 64)).has_value());
 }
 
 TEST_F(ProfilePhotoTest, RejectsInvalidMultipartAndWrongFileField)
