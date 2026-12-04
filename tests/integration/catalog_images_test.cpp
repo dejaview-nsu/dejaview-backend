@@ -4,6 +4,8 @@
 #include "movies/media.hpp"
 #include "storage/minio.hpp"
 
+#include <drogon/HttpClient.h>
+
 #include <memory>
 #include <string>
 
@@ -79,10 +81,43 @@ TEST_F(CatalogImageTest, BusyUntilInFlightResponseIsDisposed)
 TEST_F(CatalogImageTest, CatalogDiscardsObjectsAboveImageSizeLimit)
 {
     const MovieImageSettings catalog{fakeStorage(), "catalog-images"};
-    fakeImageReply("/catalog-images/w500/large.jpg", k200OK, std::string(2 * 1024 * 1024 + 1, 'x'),
+    constexpr std::size_t limit = 2 * 1024 * 1024;
+    fakeImageReply("/catalog-images/w500/large.jpg", k200OK, std::string(limit, 'x'), CT_IMAGE_JPG);
+    const auto atLimit = run(movieImageHandler(catalog, "w500", "large.jpg"));
+    ASSERT_EQ(atLimit->statusCode(), k200OK);
+    EXPECT_EQ(atLimit->getHeader("content-length"), std::to_string(limit));
+    fakeImageReply("/catalog-images/w500/large.jpg", k200OK, std::string(limit + 1, 'x'),
                    CT_IMAGE_JPG);
     const auto response = run(movieImageHandler(catalog, "w500", "large.jpg"));
-    EXPECT_EQ(response->statusCode(), k503ServiceUnavailable);
+    EXPECT_EQ(response->statusCode(), k502BadGateway);
     EXPECT_EQ(response->getHeader("cache-control"), "no-store");
     EXPECT_FALSE(response->streamCallback());
+}
+
+TEST_F(CatalogImageTest, HttpRouteDoesNotResolveStaleSessions)
+{
+    const auto client = HttpClient::newHttpClient(fakeUrl);
+    for (const auto &[url, key] :
+         {std::pair{"/api/v1/media/w500/poster.jpg", "/catalog-images/w500/poster.jpg"},
+          {"/API/V1/MEDIA/w185/actor.jpg", "/catalog-images/w185/actor.jpg"}})
+    {
+        SCOPED_TRACE(url);
+        const std::string bytes = "wire-image-bytes";
+        fakeImageReply(key, k200OK, bytes, CT_IMAGE_JPG);
+        const auto req = request(Get, url);
+        req->addHeader("cookie", "dv_session=stale-test-value");
+        const auto [result, response] = client->sendRequest(req, 5);
+        ASSERT_EQ(result, ReqResult::Ok);
+        ASSERT_TRUE(response);
+        ASSERT_EQ(response->statusCode(), k200OK);
+        EXPECT_EQ(response->contentType(), CT_IMAGE_JPG);
+        EXPECT_EQ(response->getHeader("x-content-type-options"), "nosniff");
+        EXPECT_EQ(response->getHeader("content-length"), std::to_string(bytes.size()));
+        EXPECT_TRUE(response->getHeader("location").empty());
+        EXPECT_TRUE(response->getCookies().empty());
+        EXPECT_EQ(response->body(), bytes);
+        const auto upstream = fakeReceived(key);
+        ASSERT_TRUE(upstream);
+        EXPECT_TRUE(upstream->getHeader("authorization").starts_with("AWS4"));
+    }
 }

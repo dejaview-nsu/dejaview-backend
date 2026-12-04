@@ -2,7 +2,11 @@
 #include "integration/storage_test_fixture.hpp"
 
 #include "auth/crypto.hpp"
+#include "auth/session.hpp"
+#include "movies/media.hpp"
 #include "search/search.hpp"
+#include "storage/image_requests.hpp"
+#include "storage/minio.hpp"
 
 #include <drogon/drogon.h>
 #include <libpq-fe.h>
@@ -142,22 +146,44 @@ const std::string &fakeServer()
     static const std::string url = []
     {
         std::promise<std::uint16_t> port;
+        auto catalog = std::make_shared<MovieImageSettings>();
+        registerSessionAdvice(app(), testDb());
+        registerMovieImageRoute(app(), catalog, ImageRequests{});
         app()
             .addListener("127.0.0.1", 0)
             // умолчание Drogon - 1 МБ: фейк принимает всё, что пропускает настоящий сервер
             // (main.cpp)
             .setClientMaxBodySize(kMaxSearchBodyBytes)
-            .registerBeginningAdvice([&port] { port.set_value(app().getListeners()[0].toPort()); })
+            .registerBeginningAdvice(
+                [&port, catalog]
+                {
+                    const auto listenerPort = app().getListeners()[0].toPort();
+                    catalog->storage = std::make_shared<Minio>(
+                        MinioConfig{.endpoint = "http://127.0.0.1:" + std::to_string(listenerPort),
+                                    .accessKey = "test-access",
+                                    .secretKey = "test-secret",
+                                    .workers = 1});
+                    catalog->bucket = "catalog-images";
+                    port.set_value(listenerPort);
+                })
             // advice до маршрутизации видит любой путь: обработчики регистрировать не нужно
             .registerPreRoutingAdvice(
-                [](const HttpRequestPtr &req, AdviceCallback &&respond, AdviceChainCallback &&)
+                [](const HttpRequestPtr &req, AdviceCallback &&respond, AdviceChainCallback &&next)
                 {
-                    const std::lock_guard lock(fakeMutex);
+                    if (req->path().starts_with("/api/v1/media/") ||
+                        req->path().starts_with("/API/V1/MEDIA/"))
+                    {
+                        next();
+                        return;
+                    }
+                    std::unique_lock lock(fakeMutex);
                     fakeRequests[req->path()] = req;
                     const auto reply = fakeReplies.find(req->path());
                     if (reply == fakeReplies.end())
                     {
-                        respond(fakeObjectResponse(req));
+                        auto response = fakeObjectResponse(req);
+                        lock.unlock();
+                        respond(response);
                         return;
                     }
                     auto response =
@@ -167,18 +193,26 @@ const std::string &fakeServer()
                         batch != fakeBatchSizes.end())
                     {
                         auto &waiting = fakeBatches[req->path()];
-                        waiting.emplace_back([respond = std::move(respond), response]
-                                             { respond(response); });
+                        auto *owner = trantor::EventLoop::getEventLoopOfCurrentThread();
+                        waiting.emplace_back(
+                            [owner, respond = std::move(respond), response]() mutable
+                            {
+                                owner->runInLoop([respond = std::move(respond), response]
+                                                 { respond(response); });
+                            });
                         if (waiting.size() == batch->second)
                         {
-                            for (auto &callback : waiting)
+                            auto callbacks = std::move(waiting);
+                            waiting.clear();
+                            lock.unlock();
+                            for (auto &callback : callbacks)
                             {
                                 callback();
                             }
-                            waiting.clear();
                         }
                         return;
                     }
+                    lock.unlock();
                     respond(response);
                 });
         fakeThread = std::thread([] { app().run(); });
