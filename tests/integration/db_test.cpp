@@ -1,4 +1,5 @@
 #include "integration/db_test.hpp"
+#include "integration/storage_test_fixture.hpp"
 
 #include "auth/crypto.hpp"
 #include "search/search.hpp"
@@ -91,7 +92,13 @@ orm::DbClientPtr testDb()
 // Ответы фейкового сервиса, заданные тестом, и пришедшие запросы. Сервер работает в своём
 // потоке, тест - в своём: отсюда мьютекс
 std::mutex fakeMutex;
-std::map<std::string, std::pair<HttpStatusCode, std::string>> fakeReplies;
+struct FakeReply
+{
+    HttpStatusCode status;
+    std::string body;
+    ContentType mime = CT_APPLICATION_JSON;
+};
+std::map<std::string, FakeReply> fakeReplies;
 std::map<std::string, HttpRequestPtr> fakeRequests;
 std::map<std::string, std::size_t> fakeBatchSizes;
 std::map<std::string, std::vector<std::function<void()>>> fakeBatches;
@@ -124,8 +131,8 @@ const std::string &fakeServer()
                         return;
                     }
                     auto response =
-                        HttpResponse::newHttpResponse(reply->second.first, CT_APPLICATION_JSON);
-                    response->setBody(reply->second.second);
+                        HttpResponse::newHttpResponse(reply->second.status, reply->second.mime);
+                    response->setBody(reply->second.body);
                     if (const auto batch = fakeBatchSizes.find(req->path());
                         batch != fakeBatchSizes.end())
                     {
@@ -188,6 +195,13 @@ void DbTest::fakeReply(const std::string &path, HttpStatusCode status, const std
 {
     const std::lock_guard lock(fakeMutex);
     fakeReplies[path] = {status, json};
+}
+
+void fakeImageReply(const std::string &path, HttpStatusCode status, const std::string &bytes,
+                    ContentType mime)
+{
+    const std::lock_guard lock(fakeMutex);
+    fakeReplies[path] = {status, bytes, mime};
 }
 
 void DbTest::fakeReplyAfterBatch(const std::string &path, std::size_t count,
