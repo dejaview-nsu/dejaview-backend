@@ -2,6 +2,7 @@
 
 #include "auth/session.hpp"
 #include "integration/db_test.hpp"
+#include "integration/image_test_support.hpp"
 #include "profile.hpp"
 #include "profile_photo_samples.hpp"
 #include "storage/minio.hpp"
@@ -320,7 +321,7 @@ TEST_F(ProfilePhotoTest, UploadsReadsReplacesAndDeletesAgainstMinio)
     EXPECT_EQ(downloaded->statusCode(), k200OK);
     EXPECT_EQ(downloaded->getHeader("cache-control"), "no-store");
     EXPECT_EQ(downloaded->contentType(), CT_IMAGE_PNG);
-    EXPECT_TRUE(downloaded->body() == png);
+    EXPECT_EQ(readImage(downloaded), png);
     EXPECT_EQ(get(other)->statusCode(), k404NotFound);
 
     const auto jpeg = profileJpeg(200);
@@ -330,7 +331,7 @@ TEST_F(ProfilePhotoTest, UploadsReadsReplacesAndDeletesAgainstMinio)
     const auto downloadedJpeg = get(viewer);
     EXPECT_EQ(downloadedJpeg->statusCode(), k200OK);
     EXPECT_EQ(downloadedJpeg->contentType(), CT_IMAGE_JPG);
-    EXPECT_TRUE(downloadedJpeg->body() == jpeg);
+    EXPECT_EQ(readImage(downloadedJpeg), jpeg);
     processProfilePhotoCleanup(db, *settings.storage);
     const auto oldObject = run(settings.storage->get(settings.bucket, firstKey, png.size()));
     ASSERT_FALSE(oldObject);
@@ -385,7 +386,7 @@ TEST_F(ProfilePhotoTest, ConcurrentReplaceAndDeleteNeverScheduleTheActivePhotoFo
     else
     {
         EXPECT_EQ(current->statusCode(), k200OK);
-        EXPECT_TRUE(current->body() == replacement);
+        EXPECT_EQ(readImage(current), replacement);
     }
     EXPECT_EQ(remove(viewer)->statusCode(), k204NoContent);
     processProfilePhotoCleanup(db, *settings.storage);

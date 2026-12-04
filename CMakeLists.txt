@@ -118,6 +118,7 @@ add_executable(dejaview-tests
     tests/search/mp4_tracks_test.cpp
     tests/search/query_test.cpp
     tests/search/rules_test.cpp
+    tests/storage/image_response_test.cpp
     # интеграционные: с БД из TEST_DATABASE_URL, без неё пропускаются (tests/integration/db_test.hpp)
     tests/integration/db_test.cpp
     tests/integration/background_test.cpp
