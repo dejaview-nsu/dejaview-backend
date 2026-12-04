@@ -46,6 +46,7 @@ add_library(dejaview-core STATIC
     src/health.cpp
     src/lists.cpp
     src/movies/card.cpp
+    src/movies/media.cpp
     src/movies/tmdb_client.cpp
     src/movies/tmdb_movie.cpp
     src/profile.cpp

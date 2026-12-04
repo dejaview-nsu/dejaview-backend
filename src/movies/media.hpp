@@ -1,6 +1,15 @@
 #pragma once
 
+#include "storage/image_response.hpp"
+
+#include <drogon/utils/coroutine.h>
+
+#include <memory>
 #include <string>
+
+class Minio;
+
+inline constexpr char kMovieImagePath[] = "/api/v1/media";
 
 // Один файл в каталоге размера, как в выгрузке изображений. PostgreSQL применяет шаблон к
 // сохранённым путям, включая каталог, загруженный напрямую в movies.
@@ -11,3 +20,13 @@ struct MovieImageUrls
     std::string posterBaseUrl;
     std::string photoBaseUrl;
 };
+
+struct MovieImageSettings
+{
+    std::shared_ptr<Minio> storage;
+    std::string bucket;
+    ImageBudget budget{24};
+};
+
+drogon::Task<drogon::HttpResponsePtr> movieImageHandler(MovieImageSettings settings,
+                                                        std::string size, std::string name);
