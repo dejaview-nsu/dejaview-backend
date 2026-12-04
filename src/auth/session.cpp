@@ -3,9 +3,13 @@
 #include "auth/crypto.hpp"
 #include "auth/security_log.hpp"
 #include "error_response.hpp"
+#include "movies/media.hpp"
 #include "profile_photo.hpp"
 
 #include <drogon/drogon.h>
+
+#include <exception>
+#include <utility>
 
 using namespace drogon;
 
@@ -160,6 +164,39 @@ void clearStaleSessionCookie(const HttpRequestPtr &req, const HttpResponsePtr &r
     {
         response->addCookie(clearSessionCookie());
     }
+}
+
+void registerSessionAdvice(HttpAppFramework &framework, orm::DbClientPtr db)
+{
+    const auto catalogPrefix = std::string(kMovieImagePath) + '/';
+    framework
+        .registerPreHandlingAdvice(
+            [db = std::move(db), catalogPrefix](const HttpRequestPtr &req, AdviceCallback &&,
+                                                AdviceChainCallback &&next)
+            {
+                const auto route = req->matchedPathPattern();
+                // Каталог публичный, аватар проверяет сессию внутри зарегистрированного запроса.
+                if (route.starts_with(catalogPrefix) || route == kProfilePhotoPath ||
+                    req->getCookie("dv_session").empty())
+                {
+                    next();
+                    return;
+                }
+                async_run(
+                    [db, req, next = std::move(next)]() -> Task<>
+                    {
+                        try
+                        {
+                            co_await resolveSession(db, req);
+                        }
+                        catch (const std::exception &e)
+                        {
+                            LOG_WARN << "сессия не определена: " << e.what();
+                        }
+                        next();
+                    });
+            })
+        .registerPostHandlingAdvice(clearStaleSessionCookie);
 }
 
 Task<std::expected<SessionUser, HttpResponsePtr>> requireSession(orm::DbClientPtr db,
