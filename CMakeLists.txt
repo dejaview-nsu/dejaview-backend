@@ -50,6 +50,7 @@ add_library(dejaview-core STATIC
     src/movies/tmdb_client.cpp
     src/movies/tmdb_movie.cpp
     src/profile.cpp
+    src/profile_delete.cpp
     src/profile_photo.cpp
     src/profile_photo_multipart.cpp
     src/profile_photo_validation.cpp

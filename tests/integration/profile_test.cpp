@@ -1,7 +1,9 @@
 #include "profile.hpp"
 
+#include "auth/login.hpp"
 #include "auth/session.hpp"
 #include "integration/db_test.hpp"
+#include "reviews.hpp"
 
 #include <cstdint>
 #include <map>
@@ -38,8 +40,113 @@ class ProfileTest : public DbTest
         return user;
     }
 
+    HttpResponsePtr deleteProfile(const std::map<std::string, std::string> &cookies = {})
+    {
+        return run(deleteUserProfileHandler(db, request(Delete, "/api/v1/users/me", {}, cookies),
+                                            "profile-photos"));
+    }
+
     const std::map<std::string, std::string> viewerCookie{{"dv_session", "viewer-session"}};
 };
+
+TEST_F(ProfileTest, DeletingProfileEndsAllSessionsAndPreventsLogin)
+{
+    const auto viewer = createViewer();
+    db->execSqlSync(
+        "INSERT INTO sessions (token_hash, user_id, expires_at) "
+        "VALUES (sha256('second-session'), $1, now() + interval '1 hour')",
+        viewer);
+    db->execSqlSync(
+        "INSERT INTO oidc_accounts (provider, subject, user_id) VALUES ('google', 'subject', $1)",
+        viewer);
+
+    const auto response = deleteProfile(viewerCookie);
+    ASSERT_EQ(response->statusCode(), k204NoContent);
+    EXPECT_TRUE(response->body().empty());
+    EXPECT_EQ(response->getCookie("dv_session").maxAge(), 0);
+    EXPECT_EQ(response->getCookie("dv_session").path(), "/api/v1");
+    EXPECT_EQ(scalar("SELECT count(*) FROM users"), "0");
+    EXPECT_EQ(scalar("SELECT count(*) FROM sessions"), "0");
+    EXPECT_EQ(scalar("SELECT count(*) FROM oidc_accounts"), "0");
+    EXPECT_EQ(scalar("SELECT details->>'reason' FROM security_events "
+                     "WHERE event_type = 'logout' AND user_id IS NULL"),
+              "profile_deleted");
+
+    const std::map<std::string, std::string> secondCookie{{"dv_session", "second-session"}};
+    for (const auto &cookies : {viewerCookie, secondCookie})
+    {
+        const auto session =
+            run(getSessionHandler(db, request(Get, "/api/v1/auth/session", {}, cookies)));
+        ASSERT_EQ(session->statusCode(), k401Unauthorized);
+        EXPECT_EQ(body(session)["code"], "SESSION_EXPIRED");
+    }
+    for (const char *name : {"viewer", "viewer@example.com"})
+    {
+        SCOPED_TRACE(name);
+        Json::Value credentials;
+        credentials["login"] = name;
+        credentials["password"] = kPassword;
+        const auto login =
+            run(loginHandler(db, {}, request(Post, "/api/v1/auth/login", credentials)));
+        ASSERT_EQ(login->statusCode(), k400BadRequest);
+        EXPECT_EQ(body(login)["code"], "AUTH_INVALID_CREDENTIALS");
+    }
+}
+
+TEST_F(ProfileTest, DeletingProfilePreservesRatingsAndAnonymizesReviews)
+{
+    const auto viewer = createViewer();
+    createUser("other", "other@example.com");
+    db->execSqlSync(
+        "INSERT INTO movies (movie_id, title, original_title) VALUES (1, 'Film', 'Film')");
+    db->execSqlSync("INSERT INTO ratings (user_id, movie_id, score) VALUES ($1, 1, 8)", viewer);
+    db->execSqlSync(
+        "INSERT INTO reviews (user_id, movie_id, verdict, body) "
+        "VALUES ($1, 1, 'positive', repeat('a', 300))",
+        viewer);
+
+    ASSERT_EQ(deleteProfile(viewerCookie)->statusCode(), k204NoContent);
+    EXPECT_EQ(scalar("SELECT username FROM users"), "other");
+    EXPECT_EQ(scalar("SELECT score FROM ratings WHERE movie_id = 1 AND user_id IS NULL"), "8");
+    EXPECT_EQ(scalar("SELECT count(*) FROM reviews WHERE movie_id = 1 AND user_id IS NULL"), "1");
+
+    const auto response =
+        run(movieReviewsHandler(db, request(Get, "/api/v1/movies/1/reviews"), "1"));
+    ASSERT_EQ(response->statusCode(), k200OK);
+    const auto reviews = body(response)["reviews"];
+    ASSERT_EQ(reviews.size(), 1U);
+    EXPECT_TRUE(reviews[0].isMember("username"));
+    EXPECT_TRUE(reviews[0]["username"].isNull());
+    EXPECT_EQ(reviews[0]["body"].asString(), std::string(300, 'a'));
+}
+
+TEST_F(ProfileTest, RequiresValidSessionToDeleteProfile)
+{
+    createViewer();
+    const auto guest = deleteProfile();
+    ASSERT_EQ(guest->statusCode(), k401Unauthorized);
+    EXPECT_EQ(body(guest)["code"], "SESSION_REQUIRED");
+
+    const auto invalid = deleteProfile({{"dv_session", "missing-session"}});
+    ASSERT_EQ(invalid->statusCode(), k401Unauthorized);
+    EXPECT_EQ(body(invalid)["code"], "SESSION_EXPIRED");
+    EXPECT_EQ(invalid->getCookie("dv_session").maxAge(), 0);
+    EXPECT_EQ(profile(viewerCookie)->statusCode(), k200OK);
+}
+
+TEST_F(ProfileTest, RejectsProfileDeletionWhenSessionWasRevokedDuringTheRequest)
+{
+    const auto viewer = createViewer();
+    const auto req = request(Delete, "/api/v1/users/me", {}, viewerCookie);
+    run(resolveSession(db, req));
+    db->execSqlSync("DELETE FROM sessions WHERE user_id = $1", viewer);
+
+    const auto response = run(deleteUserProfileHandler(db, req, "profile-photos"));
+    ASSERT_EQ(response->statusCode(), k401Unauthorized);
+    EXPECT_EQ(body(response)["code"], "SESSION_EXPIRED");
+    EXPECT_EQ(response->getCookie("dv_session").maxAge(), 0);
+    EXPECT_EQ(scalar("SELECT username FROM users"), "viewer");
+}
 
 TEST_F(ProfileTest, ReturnsRegistrationDataAndZeroStatsForEmptyProfile)
 {

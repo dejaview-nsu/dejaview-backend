@@ -193,6 +193,8 @@ try
         .registerHandler("/api/v1/auth/password-reset/complete",
                          [db, appUrl = config.appUrl, apiUrl = config.apiUrl](HttpRequestPtr req)
                          { return completePasswordResetHandler(db, appUrl, req, apiUrl); }, {Post})
+        .registerHandler("/api/v1/users/me", [db, bucket = profilePhoto.bucket](HttpRequestPtr req)
+                         { return deleteUserProfileHandler(db, req, bucket); }, {Delete})
         .registerHandler("/api/v1/users/me", [db, apiUrl = config.apiUrl](HttpRequestPtr req)
                          { return userProfileHandler(db, req, apiUrl); }, {Get})
         .registerHandler("/api/v1/users/me/username",

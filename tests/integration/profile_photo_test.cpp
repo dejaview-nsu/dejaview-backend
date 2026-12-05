@@ -316,6 +316,29 @@ TEST_F(ProfilePhotoTest, DeletesOnlyOwnPhotoAndRetriesPhysicalDeletion)
     EXPECT_EQ(attempted->method(), Delete);
 }
 
+TEST_F(ProfilePhotoTest, DeletingProfileQueuesOnlyItsCurrentPhoto)
+{
+    const auto viewer = signIn("viewer");
+    signIn("other");
+    db->execSqlSync("UPDATE users SET avatar_key = username || '-photo'");
+
+    const auto response = run(deleteUserProfileHandler(
+        db, request(Delete, "/api/v1/users/me", {}, viewer), settings.bucket));
+    ASSERT_EQ(response->statusCode(), k204NoContent);
+    EXPECT_EQ(scalar("SELECT avatar_key FROM users"), "other-photo");
+    EXPECT_EQ(
+        scalar("SELECT object_key FROM profile_photo_cleanup WHERE bucket = 'profile-photos'"),
+        "viewer-photo");
+
+    settings.storage = fakeStorage();
+    fakeReply("/profile-photos/viewer-photo", k204NoContent, "");
+    processProfilePhotoCleanup(db, *settings.storage);
+    const auto attempted = fakeReceived("/profile-photos/viewer-photo");
+    ASSERT_TRUE(attempted);
+    EXPECT_EQ(attempted->method(), Delete);
+    EXPECT_EQ(scalar("SELECT count(*) FROM profile_photo_cleanup"), "0");
+}
+
 TEST_F(ProfilePhotoTest, UploadsReadsReplacesAndDeletesAgainstMinio)
 {
     if (!useLocalMinio())
