@@ -11,6 +11,11 @@
 #include <optional>
 #include <string>
 
+namespace drogon
+{
+class HttpAppFramework;
+}
+
 // Серверные сессии (тег Auth в api/openapi.yaml): в cookie dv_session случайный токен, в
 // таблице sessions - его SHA-256. Срок 24 ч с момента входа, без продления (#17094 п. 1.3).
 
@@ -52,8 +57,9 @@ drogon::Task<std::expected<SessionUser, drogon::HttpResponsePtr>> requireSession
 drogon::Task<std::optional<SessionUser>> currentUser(drogon::orm::DbClientPtr db,
                                                      drogon::HttpRequestPtr req);
 
-// Сессия определяется один раз на запрос, для всех маршрутов: main.cpp регистрирует эти функции
-// как advices Drogon - до обработчика и после.
+// Регистрация определения сессии и удаления устаревшей cookie.
+void registerSessionAdvice(drogon::HttpAppFramework &framework, drogon::orm::DbClientPtr db);
+
 // resolveSession: если в запросе cookie dv_session - найти сессию, итог положить в атрибуты
 // запроса. requireSession и GET /auth/session берут его оттуда, без второго запроса к БД.
 drogon::Task<> resolveSession(drogon::orm::DbClientPtr db, drogon::HttpRequestPtr req);

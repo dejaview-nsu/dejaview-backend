@@ -7,6 +7,18 @@
 #include <stdexcept>
 #include <string>
 
+namespace
+{
+void clearImageTuning()
+{
+    for (const char *name :
+         {"MINIO_PROFILE_WORKERS", "MINIO_CATALOG_WORKERS", "PROFILE_PHOTO_DECODE_WORKERS"})
+    {
+        unsetenv(name);
+    }
+}
+}  // namespace
+
 // loadConfig читает переменные окружения процесса, поэтому каждый тест начинает с известного
 // состояния: корректный POSTGRES_URL и никакого PORT.
 class LoadConfigTest : public ::testing::Test
@@ -14,6 +26,7 @@ class LoadConfigTest : public ::testing::Test
   protected:
     void SetUp() override
     {
+        clearImageTuning();
         unsetenv("PORT");
         setenv("POSTGRES_URL", "postgres://user:secret@db:5432/dejaview", 1);
         setenv("APP_URL", "https://dejaview.ru", 1);
@@ -32,7 +45,7 @@ class LoadConfigTest : public ::testing::Test
                                  "ML_OPEN_FOR_MS",        "TMDB_ACCESS_TOKEN",
                                  "MEDIA_BASE_URL",        "MINIO_ENDPOINT",
                                  "MINIO_ROOT_USER",       "MINIO_ROOT_PASSWORD",
-                                 "MINIO_PROFILE_BUCKET"})
+                                 "MINIO_PROFILE_BUCKET",  "MINIO_CATALOG_BUCKET"})
         {
             unsetenv(name);
         }
@@ -40,16 +53,32 @@ class LoadConfigTest : public ::testing::Test
 
     void TearDown() override
     {
+        clearImageTuning();
         unsetenv("PORT");
         unsetenv("POSTGRES_URL");
         unsetenv("APP_URL");
         unsetenv("SMARTCAPTCHA_SERVER_KEY");
-        for (const char *name :
-             {"SMTP_URL", "SMTP_FROM", "SMTP_USER", "SMTP_PASSWORD", "EMAIL_LINK_SHORTENER",
-              "ML_URL", "ML_MAX_CONCURRENT", "ML_IMAGE_TIMEOUT_MS", "ML_VIDEO_TIMEOUT_MS",
-              "ML_TEXT_TIMEOUT_MS", "ML_AUDIO_TIMEOUT_MS", "ML_FAILURES_TO_OPEN", "ML_OPEN_FOR_MS",
-              "TMDB_ACCESS_TOKEN", "MEDIA_BASE_URL", "MINIO_ENDPOINT", "MINIO_ROOT_USER",
-              "MINIO_ROOT_PASSWORD", "MINIO_PROFILE_BUCKET"})
+        for (const char *name : {"SMTP_URL",
+                                 "SMTP_FROM",
+                                 "SMTP_USER",
+                                 "SMTP_PASSWORD",
+                                 "EMAIL_LINK_SHORTENER",
+                                 "ML_URL",
+                                 "ML_MAX_CONCURRENT",
+                                 "ML_IMAGE_TIMEOUT_MS",
+                                 "ML_VIDEO_TIMEOUT_MS",
+                                 "ML_TEXT_TIMEOUT_MS",
+                                 "ML_AUDIO_TIMEOUT_MS",
+                                 "ML_FAILURES_TO_OPEN",
+                                 "ML_OPEN_FOR_MS",
+                                 "TMDB_ACCESS_TOKEN",
+                                 "MEDIA_BASE_URL",
+                                 "MINIO_ENDPOINT",
+                                 "MINIO_ROOT_USER",
+                                 "MINIO_ROOT_PASSWORD",
+                                 "MINIO_PROFILE_BUCKET",
+                                 "MINIO_CATALOG_BUCKET",
+                                 "API_URL"})
         {
             unsetenv(name);
         }
@@ -61,6 +90,37 @@ TEST_F(LoadConfigTest, MinioIsOptional)
     const auto config = loadConfig();
     EXPECT_FALSE(config.minio);
     EXPECT_EQ(config.profilePhotoBucket, "profile-photos");
+}
+
+TEST_F(LoadConfigTest, ReadsStorageAndImageTuning)
+{
+    setenv("MINIO_ENDPOINT", "minio:9000", 1);
+    setenv("MINIO_ROOT_USER", "test-user", 1);
+    setenv("MINIO_ROOT_PASSWORD", "test-password", 1);
+    setenv("MINIO_PROFILE_WORKERS", "3", 1);
+    setenv("MINIO_CATALOG_WORKERS", "7", 1);
+    setenv("PROFILE_PHOTO_DECODE_WORKERS", "1", 1);
+
+    const auto config = loadConfig();
+    ASSERT_TRUE(config.minio);
+    EXPECT_EQ(config.minio->workers, 3U);
+    EXPECT_EQ(config.catalogMinioWorkers, 7U);
+    EXPECT_EQ(config.profilePhotoDecodeWorkers, 1U);
+}
+
+TEST_F(LoadConfigTest, RejectsInvalidStorageAndImageTuning)
+{
+    for (const auto &[name, value] : {std::pair{"MINIO_PROFILE_WORKERS", "0"},
+                                      {"MINIO_CATALOG_WORKERS", "129"},
+                                      {"MINIO_CATALOG_WORKERS", "1x"},
+                                      {"PROFILE_PHOTO_DECODE_WORKERS", "-1"},
+                                      {"PROFILE_PHOTO_DECODE_WORKERS", "17"}})
+    {
+        SCOPED_TRACE(name);
+        setenv(name, value, 1);
+        EXPECT_THROW(loadConfig(), std::runtime_error);
+        unsetenv(name);
+    }
 }
 
 TEST_F(LoadConfigTest, ReadsMinioSettings)
@@ -88,6 +148,37 @@ TEST_F(LoadConfigTest, RejectsInvalidProfileBucket)
 {
     setenv("MINIO_PROFILE_BUCKET", "invalid/profile", 1);
     EXPECT_THROW(loadConfig(), std::runtime_error);
+}
+
+TEST_F(LoadConfigTest, RequiresMinioConnectionForCatalogImages)
+{
+    setenv("MINIO_CATALOG_BUCKET", "catalog-images", 1);
+    EXPECT_THROW(loadConfig(), std::runtime_error);
+}
+
+TEST_F(LoadConfigTest, CatalogImagesMustUseDifferentValidBucket)
+{
+    setenv("MINIO_ENDPOINT", "minio:9000", 1);
+    setenv("MINIO_ROOT_USER", "some-user", 1);
+    setenv("MINIO_ROOT_PASSWORD", "some-password", 1);
+    for (const char *bucket : {"profile-photos", "catalog/images"})
+    {
+        setenv("MINIO_CATALOG_BUCKET", bucket, 1);
+        EXPECT_THROW(loadConfig(), std::runtime_error);
+    }
+}
+
+TEST_F(LoadConfigTest, UsesPublicApiUrlForCatalogImages)
+{
+    setenv("MINIO_ENDPOINT", "minio:9000", 1);
+    setenv("MINIO_ROOT_USER", "some-user", 1);
+    setenv("MINIO_ROOT_PASSWORD", "some-password", 1);
+    setenv("MINIO_CATALOG_BUCKET", "catalog-images", 1);
+    setenv("MEDIA_BASE_URL", "https://mirror.example.org/media", 1);
+    setenv("API_URL", "https://api.dejaview.ru", 1);
+    const auto config = loadConfig();
+    EXPECT_EQ(config.catalogImageBucket, "catalog-images");
+    EXPECT_EQ(config.mediaBaseUrl, "https://api.dejaview.ru/api/v1/media");
 }
 
 TEST_F(LoadConfigTest, RejectsIncompleteMinioCredentials)

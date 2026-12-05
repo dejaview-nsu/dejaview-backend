@@ -46,6 +46,7 @@ add_library(dejaview-core STATIC
     src/health.cpp
     src/lists.cpp
     src/movies/card.cpp
+    src/movies/media.cpp
     src/movies/tmdb_client.cpp
     src/movies/tmdb_movie.cpp
     src/profile.cpp
@@ -76,6 +77,8 @@ add_library(dejaview-core STATIC
     src/search/query.cpp
     src/search/rules.cpp
     src/search/search.cpp
+    src/storage/image_requests.cpp
+    src/storage/image_response.cpp
     src/storage/minio.cpp)
 target_compile_features(dejaview-core PUBLIC cxx_std_23)
 target_include_directories(dejaview-core PUBLIC src)
@@ -117,9 +120,11 @@ add_executable(dejaview-tests
     tests/search/mp4_tracks_test.cpp
     tests/search/query_test.cpp
     tests/search/rules_test.cpp
+    tests/storage/image_response_test.cpp
     # интеграционные: с БД из TEST_DATABASE_URL, без неё пропускаются (tests/integration/db_test.hpp)
     tests/integration/db_test.cpp
     tests/integration/background_test.cpp
+    tests/integration/catalog_images_test.cpp
     tests/integration/guest_test.cpp
     tests/integration/lists_test.cpp
     tests/integration/login_test.cpp

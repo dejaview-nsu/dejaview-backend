@@ -54,6 +54,9 @@ class DbTest : public ::testing::Test
     std::string fakeUrl;
     static void fakeReply(const std::string &path, drogon::HttpStatusCode status,
                           const std::string &json);
+    static void fakeReplyAfterBatch(const std::string &path, std::size_t count,
+                                    const std::string &bytes);
+    static void releaseFakeBatch(const std::string &path);
     static drogon::HttpRequestPtr fakeReceived(const std::string &path);  // nullptr - не было
 };
 

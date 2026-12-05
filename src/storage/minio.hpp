@@ -2,15 +2,18 @@
 
 #include "config.hpp"
 
+#include <curl/curl.h>
 #include <drogon/utils/coroutine.h>
 #include <trantor/net/EventLoopThreadPool.h>
 
-#include <array>
-#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <expected>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <vector>
 
 bool validMinioBucketName(std::string_view bucket);
 
@@ -23,6 +26,8 @@ struct MinioObject
 enum class MinioError
 {
     NotFound,
+    Busy,
+    TooLarge,
     Unavailable
 };
 
@@ -56,12 +61,21 @@ class Minio
         std::string body;
     };
 
-    drogon::Task<std::expected<MinioObject, MinioError>> request(Request operation);
-    std::expected<MinioObject, MinioError> perform(const Request &operation) const;
+    struct CurlCleanup
+    {
+        void operator()(CURL *curl) const noexcept;
+    };
+    using Connection = std::unique_ptr<CURL, CurlCleanup>;
 
-    static constexpr std::size_t kWorkerCount = 4;
+    drogon::Task<std::expected<MinioObject, MinioError>> request(Request operation);
+    std::expected<MinioObject, MinioError> perform(
+        const Request &operation, const Connection &curl,
+        std::chrono::steady_clock::time_point deadline) const;
+
     MinioConfig config_;
-    // Один слот на поток. Пока слот занят, в очередь этого потока больше ничего не ставим.
-    std::array<std::atomic_flag, kWorkerCount> busy_{};
-    trantor::EventLoopThreadPool workers_{kWorkerCount, "minio"};
+    std::vector<Connection> connections_;
+    std::mutex pendingMutex_;
+    std::vector<std::size_t> pending_;
+    std::size_t uploadBytes_ = 0;
+    trantor::EventLoopThreadPool workers_;
 };

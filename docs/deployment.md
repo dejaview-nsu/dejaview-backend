@@ -18,9 +18,17 @@
 - [ ] `OIDC_YANDEX_*`, `OIDC_GOOGLE_*`, `OIDC_VK_CLIENT_ID` - для каждого включённого провайдера.
 - [ ] `TMDB_ACCESS_TOKEN` - без него карточка фильма не из каталога отвечает 503 (в логе при старте
       `WARN TMDB_ACCESS_TOKEN не задан`).
-- [ ] `MINIO_ENDPOINT`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` - для фото профиля. Проверить,
+- [ ] `MINIO_ENDPOINT`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` - для изображений в MinIO. Проверить,
       что `minio-init` создал приватный бакет `MINIO_PROFILE_BUCKET` (по умолчанию
       `profile-photos`).
+- [ ] `MINIO_CATALOG_BUCKET` - отдельный приватный бакет каталога. Проверить ключи `w500/<файл>`
+      и `w185/<файл>`, метаданные `Content-Type` (JPEG, PNG или WebP) и размер до 2 МиБ.
+      При включённом бакете ссылки идут через `API_URL/api/v1/media/`. При пустом бакете
+      используется `MEDIA_BASE_URL` (по умолчанию CDN TMDB).
+- [ ] `MINIO_PROFILE_WORKERS`, `MINIO_CATALOG_WORKERS`, `PROFILE_PHOTO_DECODE_WORKERS` -
+      сверить с нагрузкой и доступной памятью экземпляра. При стандартных пулах на тела
+      отправляемых ответов приходится до 120 МиБ для аватаров и 48 МиБ для каталога. Память
+      входящих загрузок, декодеров и транспорта учитывается отдельно.
 - [ ] Секреты - только в секретах сервера: не в git, не в образе, не во frontend.
 
 `dejaview-infra/compose.yaml` пока не передаёт backend `APP_URL`, `SMTP_URL` и `SMTP_FROM`: без них
@@ -41,6 +49,10 @@ backend не стартует. `INFERENCE_URL` оттуда backend пока н�
       `message: Файл слишком большой. Максимальный размер — 5 МБ.`). Запросы в пределах лимита
       nginx проверяются backend по размеру файла. Скачивание проксируется с cookie
       `dv_session` и ответом `Cache-Control: no-store`.
+- [ ] `/api/v1/media/` проксируется в backend как остальной API. Проверить GET постера и фото
+      актёра с заголовком `Content-Type` и кешированием успешного ответа на час.
+- [ ] При остановке контейнера backend должен успеть обработать `SIGTERM` и завершить
+      активные запросы изображений до принудительной остановки (`stop_grace_period` в Compose).
 
 ## Провайдеры и внешние сервисы
 

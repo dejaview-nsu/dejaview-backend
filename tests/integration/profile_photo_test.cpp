@@ -2,10 +2,14 @@
 
 #include "auth/session.hpp"
 #include "integration/db_test.hpp"
+#include "integration/image_test_support.hpp"
+#include "integration/storage_test_fixture.hpp"
 #include "profile.hpp"
 #include "profile_photo_samples.hpp"
 #include "storage/minio.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <future>
@@ -14,6 +18,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 using namespace drogon;
 
@@ -123,6 +128,93 @@ TEST_F(ProfilePhotoTest, RequiresSessionBeforeReadingOrMutatingPhoto)
         EXPECT_EQ(response->statusCode(), k401Unauthorized);
         EXPECT_EQ(body(response)["code"], "SESSION_EXPIRED");
     }
+}
+
+TEST_F(ProfilePhotoTest, StorageServesTwentyConcurrentReads)
+{
+    constexpr std::size_t clients = 20;
+    fakeReplyAfterBatch("/profile-photos/picture.jpg", clients, "image bytes");
+    const auto storage = fakeStorage();
+    std::latch start{1};
+    std::vector<std::future<std::expected<MinioObject, MinioError>>> results;
+    for (std::size_t index = 0; index < clients; ++index)
+    {
+        results.push_back(std::async(std::launch::async,
+                                     [&]
+                                     {
+                                         start.wait();
+                                         return run(
+                                             storage->get("profile-photos", "picture.jpg", 64));
+                                     }));
+    }
+    start.count_down();
+    for (auto &future : results)
+    {
+        const auto result = future.get();
+        ASSERT_TRUE(result.has_value());
+        EXPECT_EQ(result->body, "image bytes");
+    }
+}
+
+TEST_F(ProfilePhotoTest, StorageRejectsOverflowAndDrainsQueuedReads)
+{
+    constexpr std::size_t clients = 5;
+    const std::string path = "/profile-photos/picture.jpg";
+    fakeReplyAfterBatch(path, 0, "queued image");
+    const auto storage = std::make_shared<Minio>(MinioConfig{
+        .endpoint = fakeUrl, .accessKey = "test-access", .secretKey = "test-secret", .workers = 2});
+    std::promise<void> saturated;
+    std::atomic_flag notified;
+    std::latch start{1};
+    std::vector<std::future<std::expected<MinioObject, MinioError>>> results;
+    for (std::size_t index = 0; index < clients; ++index)
+    {
+        results.push_back(std::async(
+            std::launch::async,
+            [&]
+            {
+                start.wait();
+                auto result = run(storage->get("profile-photos", "picture.jpg", 64));
+                if (!result && result.error() == MinioError::Busy && !notified.test_and_set())
+                {
+                    saturated.set_value();
+                }
+                return result;
+            }));
+    }
+    start.count_down();
+    const auto overflow = saturated.get_future().wait_for(std::chrono::seconds(3));
+    releaseFakeBatch(path);
+    EXPECT_EQ(overflow, std::future_status::ready);
+    std::size_t rejected = 0;
+    for (auto &future : results)
+    {
+        const auto result = future.get();
+        if (result)
+        {
+            EXPECT_EQ(result->body, "queued image");
+        }
+        else
+        {
+            EXPECT_EQ(result.error(), MinioError::Busy);
+            ++rejected;
+        }
+    }
+    EXPECT_EQ(rejected, 1U);
+    EXPECT_TRUE(run(storage->get("profile-photos", "picture.jpg", 64)).has_value());
+}
+
+TEST_F(ProfilePhotoTest, StorageTimesOutAndReusesItsWorker)
+{
+    const std::string path = "/profile-photos/picture.jpg";
+    fakeReplyAfterBatch(path, 0, "delayed");
+    const auto storage = std::make_shared<Minio>(MinioConfig{
+        .endpoint = fakeUrl, .accessKey = "test-access", .secretKey = "test-secret", .workers = 1});
+    const auto delayed = run(storage->get("profile-photos", "picture.jpg", 64));
+    releaseFakeBatch(path);
+    ASSERT_FALSE(delayed);
+    EXPECT_EQ(delayed.error(), MinioError::Unavailable);
+    EXPECT_TRUE(run(storage->get("profile-photos", "picture.jpg", 64)).has_value());
 }
 
 TEST_F(ProfilePhotoTest, RejectsInvalidMultipartAndWrongFileField)
@@ -244,7 +336,7 @@ TEST_F(ProfilePhotoTest, UploadsReadsReplacesAndDeletesAgainstMinio)
     EXPECT_EQ(downloaded->statusCode(), k200OK);
     EXPECT_EQ(downloaded->getHeader("cache-control"), "no-store");
     EXPECT_EQ(downloaded->contentType(), CT_IMAGE_PNG);
-    EXPECT_TRUE(downloaded->body() == png);
+    EXPECT_EQ(readImage(downloaded), png);
     EXPECT_EQ(get(other)->statusCode(), k404NotFound);
 
     const auto jpeg = profileJpeg(200);
@@ -254,7 +346,7 @@ TEST_F(ProfilePhotoTest, UploadsReadsReplacesAndDeletesAgainstMinio)
     const auto downloadedJpeg = get(viewer);
     EXPECT_EQ(downloadedJpeg->statusCode(), k200OK);
     EXPECT_EQ(downloadedJpeg->contentType(), CT_IMAGE_JPG);
-    EXPECT_TRUE(downloadedJpeg->body() == jpeg);
+    EXPECT_EQ(readImage(downloadedJpeg), jpeg);
     processProfilePhotoCleanup(db, *settings.storage);
     const auto oldObject = run(settings.storage->get(settings.bucket, firstKey, png.size()));
     ASSERT_FALSE(oldObject);
@@ -309,10 +401,63 @@ TEST_F(ProfilePhotoTest, ConcurrentReplaceAndDeleteNeverScheduleTheActivePhotoFo
     else
     {
         EXPECT_EQ(current->statusCode(), k200OK);
-        EXPECT_TRUE(current->body() == replacement);
+        EXPECT_EQ(readImage(current), replacement);
     }
     EXPECT_EQ(remove(viewer)->statusCode(), k204NoContent);
     processProfilePhotoCleanup(db, *settings.storage);
     processProfilePhotoCleanup(db, *settings.storage);
     EXPECT_EQ(scalar("SELECT count(*) FROM profile_photo_cleanup"), "0");
+}
+
+TEST_F(ProfilePhotoTest, TwentyUsersCanUploadReadAndReplaceTheirPhotos)
+{
+    settings.storage = fakeStorage();
+    fakeObjectStore(settings.bucket);
+    constexpr std::size_t clients = 20;
+    std::vector<std::map<std::string, std::string>> sessions;
+    std::vector<std::string> initial;
+    std::vector<std::string> replacements;
+    for (std::size_t index = 0; index < clients; ++index)
+    {
+        sessions.push_back(signIn("viewer" + std::to_string(index)));
+        const auto side = 200 + static_cast<unsigned>(index);
+        initial.push_back(profileJpeg(static_cast<int>(side)));
+        replacements.push_back(profilePng(side, side));
+    }
+
+    const auto parallel = [&](auto operation)
+    {
+        std::latch start{1};
+        std::vector<std::future<bool>> results;
+        for (std::size_t index = 0; index < clients; ++index)
+        {
+            results.push_back(std::async(std::launch::async,
+                                         [&, index]
+                                         {
+                                             start.wait();
+                                             return operation(index);
+                                         }));
+        }
+        start.count_down();
+        for (std::size_t index = 0; index < clients; ++index)
+        {
+            SCOPED_TRACE(index);
+            EXPECT_TRUE(results[index].get());
+        }
+    };
+
+    parallel([&](std::size_t index)
+             { return put(filePart(initial[index]), sessions[index])->statusCode() == k200OK; });
+    parallel([&](std::size_t index) { return readImage(get(sessions[index])) == initial[index]; });
+    parallel(
+        [&](std::size_t index)
+        { return put(filePart(replacements[index]), sessions[index])->statusCode() == k200OK; });
+    parallel(
+        [&](std::size_t index)
+        {
+            const auto current = get(sessions[index]);
+            return current->statusCode() == k200OK &&
+                   current->getHeader("cache-control") == "no-store" &&
+                   readImage(current) == replacements[index];
+        });
 }

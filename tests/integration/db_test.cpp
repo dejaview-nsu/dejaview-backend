@@ -1,7 +1,12 @@
 #include "integration/db_test.hpp"
+#include "integration/storage_test_fixture.hpp"
 
 #include "auth/crypto.hpp"
+#include "auth/session.hpp"
+#include "movies/media.hpp"
 #include "search/search.hpp"
+#include "storage/image_requests.hpp"
+#include "storage/minio.hpp"
 
 #include <drogon/drogon.h>
 #include <libpq-fe.h>
@@ -91,9 +96,47 @@ orm::DbClientPtr testDb()
 // Ответы фейкового сервиса, заданные тестом, и пришедшие запросы. Сервер работает в своём
 // потоке, тест - в своём: отсюда мьютекс
 std::mutex fakeMutex;
-std::map<std::string, std::pair<HttpStatusCode, std::string>> fakeReplies;
+struct FakeReply
+{
+    HttpStatusCode status;
+    std::string body;
+    ContentType mime = CT_APPLICATION_JSON;
+};
+std::map<std::string, FakeReply> fakeReplies;
 std::map<std::string, HttpRequestPtr> fakeRequests;
+std::map<std::string, std::size_t> fakeBatchSizes;
+std::map<std::string, std::vector<std::function<void()>>> fakeBatches;
 std::thread fakeThread;
+
+std::string fakeObjectPrefix;
+std::map<std::string, FakeReply> fakeObjects;
+
+HttpResponsePtr fakeObjectResponse(const HttpRequestPtr &request)
+{
+    const auto &path = request->path();
+    if (fakeObjectPrefix.empty() || !path.starts_with(fakeObjectPrefix))
+    {
+        return HttpResponse::newHttpResponse(k404NotFound, CT_APPLICATION_JSON);
+    }
+    if (request->method() == Put)
+    {
+        fakeObjects[path] = {k200OK, std::string(request->body()), request->contentType()};
+        return HttpResponse::newHttpResponse(k200OK, CT_NONE);
+    }
+    if (request->method() == Delete)
+    {
+        fakeObjects.erase(path);
+        return HttpResponse::newHttpResponse(k204NoContent, CT_NONE);
+    }
+    const auto object = fakeObjects.find(path);
+    if (object == fakeObjects.end())
+    {
+        return HttpResponse::newHttpResponse(k404NotFound, CT_APPLICATION_JSON);
+    }
+    auto response = HttpResponse::newHttpResponse(k200OK, object->second.mime);
+    response->setBody(object->second.body);
+    return response;
+}
 
 // Фейковый сервис - приложение Drogon в отдельном потоке, порт выбирает система. Запускается при
 // первом вызове. Нужен и самим запросам: HttpClient работает в цикле событий приложения, без
@@ -103,27 +146,73 @@ const std::string &fakeServer()
     static const std::string url = []
     {
         std::promise<std::uint16_t> port;
+        auto catalog = std::make_shared<MovieImageSettings>();
+        registerSessionAdvice(app(), testDb());
+        registerMovieImageRoute(app(), catalog, ImageRequests{});
         app()
             .addListener("127.0.0.1", 0)
             // умолчание Drogon - 1 МБ: фейк принимает всё, что пропускает настоящий сервер
             // (main.cpp)
             .setClientMaxBodySize(kMaxSearchBodyBytes)
-            .registerBeginningAdvice([&port] { port.set_value(app().getListeners()[0].toPort()); })
+            .registerBeginningAdvice(
+                [&port, catalog]
+                {
+                    const auto listenerPort = app().getListeners()[0].toPort();
+                    catalog->storage = std::make_shared<Minio>(
+                        MinioConfig{.endpoint = "http://127.0.0.1:" + std::to_string(listenerPort),
+                                    .accessKey = "test-access",
+                                    .secretKey = "test-secret",
+                                    .workers = 1});
+                    catalog->bucket = "catalog-images";
+                    port.set_value(listenerPort);
+                })
             // advice до маршрутизации видит любой путь: обработчики регистрировать не нужно
             .registerPreRoutingAdvice(
-                [](const HttpRequestPtr &req, AdviceCallback &&respond, AdviceChainCallback &&)
+                [](const HttpRequestPtr &req, AdviceCallback &&respond, AdviceChainCallback &&next)
                 {
-                    const std::lock_guard lock(fakeMutex);
+                    if (req->path().starts_with("/api/v1/media/") ||
+                        req->path().starts_with("/API/V1/MEDIA/"))
+                    {
+                        next();
+                        return;
+                    }
+                    std::unique_lock lock(fakeMutex);
                     fakeRequests[req->path()] = req;
                     const auto reply = fakeReplies.find(req->path());
                     if (reply == fakeReplies.end())
                     {
-                        respond(HttpResponse::newHttpResponse(k404NotFound, CT_APPLICATION_JSON));
+                        auto response = fakeObjectResponse(req);
+                        lock.unlock();
+                        respond(response);
                         return;
                     }
                     auto response =
-                        HttpResponse::newHttpResponse(reply->second.first, CT_APPLICATION_JSON);
-                    response->setBody(reply->second.second);
+                        HttpResponse::newHttpResponse(reply->second.status, reply->second.mime);
+                    response->setBody(reply->second.body);
+                    if (const auto batch = fakeBatchSizes.find(req->path());
+                        batch != fakeBatchSizes.end())
+                    {
+                        auto &waiting = fakeBatches[req->path()];
+                        auto *owner = trantor::EventLoop::getEventLoopOfCurrentThread();
+                        waiting.emplace_back(
+                            [owner, respond = std::move(respond), response]() mutable
+                            {
+                                owner->runInLoop([respond = std::move(respond), response]
+                                                 { respond(response); });
+                            });
+                        if (waiting.size() == batch->second)
+                        {
+                            auto callbacks = std::move(waiting);
+                            waiting.clear();
+                            lock.unlock();
+                            for (auto &callback : callbacks)
+                            {
+                                callback();
+                            }
+                        }
+                        return;
+                    }
+                    lock.unlock();
                     respond(response);
                 });
         fakeThread = std::thread([] { app().run(); });
@@ -162,12 +251,51 @@ void DbTest::SetUp()
     const std::lock_guard lock(fakeMutex);
     fakeReplies.clear();
     fakeRequests.clear();
+    fakeObjectPrefix.clear();
+    fakeObjects.clear();
+    fakeBatchSizes.clear();
+    fakeBatches.clear();
 }
 
 void DbTest::fakeReply(const std::string &path, HttpStatusCode status, const std::string &json)
 {
     const std::lock_guard lock(fakeMutex);
     fakeReplies[path] = {status, json};
+}
+
+void fakeImageReply(const std::string &path, HttpStatusCode status, const std::string &bytes,
+                    ContentType mime)
+{
+    const std::lock_guard lock(fakeMutex);
+    fakeReplies[path] = {status, bytes, mime};
+}
+
+void fakeObjectStore(const std::string &bucket)
+{
+    const std::lock_guard lock(fakeMutex);
+    fakeObjectPrefix = '/' + bucket + '/';
+}
+
+void DbTest::fakeReplyAfterBatch(const std::string &path, std::size_t count,
+                                 const std::string &bytes)
+{
+    const std::lock_guard lock(fakeMutex);
+    fakeReplies[path] = {k200OK, bytes};
+    fakeBatchSizes[path] = count;
+}
+
+void DbTest::releaseFakeBatch(const std::string &path)
+{
+    std::vector<std::function<void()>> waiting;
+    {
+        const std::lock_guard lock(fakeMutex);
+        fakeBatchSizes.erase(path);
+        waiting.swap(fakeBatches[path]);
+    }
+    for (const auto &respond : waiting)
+    {
+        respond();
+    }
 }
 
 HttpRequestPtr DbTest::fakeReceived(const std::string &path)

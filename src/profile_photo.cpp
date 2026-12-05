@@ -5,8 +5,10 @@
 #include "error_response.hpp"
 #include "profile_photo_multipart.hpp"
 #include "profile_photo_validation.hpp"
+#include "storage/image_requests.hpp"
 #include "storage/minio.hpp"
 
+#include <drogon/HttpAppFramework.h>
 #include <trantor/utils/Logger.h>
 
 #include <cstdint>
@@ -92,7 +94,7 @@ Task<std::string> currentPhotoKey(orm::DbClientPtr db, std::int64_t userId)
     co_return rows.empty() ? std::string{} : rows[0]["avatar_key"].as<std::string>();
 }
 
-HttpResponsePtr photoResponse(MinioObject object)
+HttpResponsePtr photoResponse(MinioObject object, std::shared_ptr<void> permit)
 {
     if (object.body.empty() ||
         (object.contentType != kProfilePhotoJpeg && object.contentType != kProfilePhotoPng))
@@ -100,11 +102,9 @@ HttpResponsePtr photoResponse(MinioObject object)
         LOG_WARN << "MinIO вернул пустое фото профиля или неожиданный MIME";
         return privateResponse(internalError());
     }
-    auto response = HttpResponse::newHttpResponse(
-        k200OK, object.contentType == kProfilePhotoJpeg ? CT_IMAGE_JPG : CT_IMAGE_PNG);
-    response->addHeader("x-content-type-options", "nosniff");
-    response->setBody(std::move(object.body));
-    return privateResponse(response);
+    return privateResponse(imageResponse(
+        std::move(object.body),
+        object.contentType == kProfilePhotoJpeg ? CT_IMAGE_JPG : CT_IMAGE_PNG, std::move(permit)));
 }
 }  // namespace
 
@@ -128,6 +128,12 @@ Task<HttpResponsePtr> putProfilePhotoHandler(orm::DbClientPtr db, HttpRequestPtr
         co_return user.error();
     }
 
+    const auto permit = settings.uploadBudget.tryAcquire();
+    if (!permit)
+    {
+        co_return imageBusy();
+    }
+
     const auto file = profilePhotoPart(req->getHeader("content-type"), req->body());
     if (!file)
     {
@@ -136,7 +142,7 @@ Task<HttpResponsePtr> putProfilePhotoHandler(orm::DbClientPtr db, HttpRequestPtr
                             kFileField)
             : validationError(ProfilePhotoError::Required);
     }
-    const auto mime = checkProfilePhoto(*file);
+    const auto mime = co_await settings.decoder->check(*file);
     if (!mime)
     {
         co_return validationError(mime.error());
@@ -156,6 +162,10 @@ Task<HttpResponsePtr> putProfilePhotoHandler(orm::DbClientPtr db, HttpRequestPtr
                                                        std::string(*file));
     if (!stored)
     {
+        if (stored.error() == MinioError::Busy)
+        {
+            co_return imageBusy();
+        }
         co_return internalError();
     }
     if (!co_await setPhotoKey(db, user->userId, settings.bucket, key))
@@ -193,10 +203,19 @@ Task<HttpResponsePtr> getProfilePhotoHandler(orm::DbClientPtr db, HttpRequestPtr
         {
             break;
         }
+        auto permit = settings.downloadBudget.tryAcquire();
+        if (!permit)
+        {
+            co_return imageBusy();
+        }
         auto object = co_await settings.storage->get(settings.bucket, key, kMaxProfilePhotoBytes);
         if (object)
         {
-            co_return photoResponse(std::move(*object));
+            co_return photoResponse(std::move(*object), std::move(permit));
+        }
+        if (object.error() == MinioError::Busy)
+        {
+            co_return imageBusy();
         }
         if (object.error() != MinioError::NotFound)
         {
@@ -232,6 +251,24 @@ Task<HttpResponsePtr> deleteProfilePhotoHandler(orm::DbClientPtr db, HttpRequest
         co_return internalError();
     }
     co_return HttpResponse::newHttpResponse(k204NoContent, CT_NONE);
+}
+
+void registerProfilePhotoRoutes(HttpAppFramework &framework, orm::DbClientPtr db,
+                                ProfilePhotoSettings settings, ImageRequests requests)
+{
+    framework
+        .registerHandler(
+            std::string(kProfilePhotoPath), [db, settings, requests](HttpRequestPtr req)
+            { return finishImageRequest(requests, putProfilePhotoHandler(db, req, settings)); },
+            {Put})
+        .registerHandler(
+            std::string(kProfilePhotoPath), [db, settings, requests](HttpRequestPtr req)
+            { return finishImageRequest(requests, getProfilePhotoHandler(db, req, settings)); },
+            {Get})
+        .registerHandler(
+            std::string(kProfilePhotoPath), [db, settings, requests](HttpRequestPtr req)
+            { return finishImageRequest(requests, deleteProfilePhotoHandler(db, req, settings)); },
+            {Delete});
 }
 
 void processProfilePhotoCleanup(const orm::DbClientPtr &db, Minio &storage)
